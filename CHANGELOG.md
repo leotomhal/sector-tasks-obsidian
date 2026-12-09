@@ -21,6 +21,7 @@ All notable changes to Sector Tasks are documented here. Versions follow the
   - `every month on the 31st` drifted to the 28th after February.
   - `every 2 years on july 15` read the day as 2.
   - A sector tag written after the 🔁 rule was lost.
+- **Labels with a capital I.** When Sector Tasks rewrote a line, `#Interview` became `#ınterview` with a dotless ı (Turkish casing rules). Labels now use plain `i`, and labels that already have the dotless ı are repaired the next time their line is saved.
 - **Cancelled tasks** (`- [-]`) no longer show up as open or overdue. They stay in the file unchanged.
 - **Timeline.** Events and blocks that overlap are now shown side by side instead of on top of each other.
 - **Calendars.** A calendar that can't be reached is no longer retried every minute.

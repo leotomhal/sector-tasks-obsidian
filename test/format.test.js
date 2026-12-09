@@ -793,3 +793,11 @@ test("a sector tag after the repeat rule is still the sector", () => {
   assert.equal(parsed.task.project, "routines");
   assert.equal(parsed.task.repeat.raw, "every week");
 });
+
+test("labels lower-case a capital I to i, and repair an earlier dotless ı", () => {
+  assert.equal(normalizeLabelName("Interview"), "interview");
+  assert.equal(normalizeLabelName("#ınterview"), "interview");
+  assert.equal(normalizeLabelName("İstanbul"), "istanbul");
+  const parsed = parseTaskLine("- [ ] Call #Info #task", "x", 0);
+  assert.deepEqual(parsed.task.labels, ["info"]);
+});
