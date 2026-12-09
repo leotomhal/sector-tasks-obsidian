@@ -3,6 +3,36 @@
 All notable changes to Sector Tasks are documented here. Versions follow the
 `manifest.json` version; dates are release dates.
 
+## 1.8.0
+
+### New
+- **Dates in words when capturing.** In the Inbox field, the brain dump and pasted lists, a date written as a word at the end or start becomes the due date: `Call Krause fr`, `morgen Folien schicken`, `Report in 3 tagen`, `15.12. Jahresbericht`, as well as `heute`, `übermorgen`, `nächste woche`, weekdays and the English words. At the start, short day names need a colon (`fr: …`), so titles like "So viel wie möglich" stay as they are. A line under the Inbox field shows the date it read before you press Enter. It's a fixed word list, no AI, and can be turned off in the settings.
+- **Week view in Upcoming** (desktop). Switch between **List** and **Week**. The week shows the next seven days as columns with calendar events, year-plan entries and the tasks due that day. Drag a task to another day to change its date. Tasks further out are listed below under *Later*.
+- **Move to sector…** in the right-click menu, for one task or a whole selection.
+- **Skip this time** for recurring tasks: the task jumps to its next occurrence without counting as done.
+- **Delete a selection** from the right-click menu, after a confirmation. Undo puts every task back where it was.
+- **Not today.** When you've moved a task's due date later three times, Sector Tasks asks what to do instead: make it smaller, drop the date, move it to Long term, or keep the new date. You can set the number under Settings → Sectors (0 turns it off).
+- **Intention for the week.** After the weekly review you're asked for one sentence about what should really have happened by the end of next week. It stays at the top of Today and the Today sidebar until the next weekly review. There is also a **Set intention for the week** command.
+
+### Fixed
+- **Recurring tasks.**
+  - `every monday`, written without "week", was read as yearly. It is now weekly.
+  - Weekly tasks set to a weekday could skip a week when counted from completion.
+  - `every month on the 31st` drifted to the 28th after February.
+  - `every 2 years on july 15` read the day as 2.
+  - A sector tag written after the 🔁 rule was lost.
+- **Cancelled tasks** (`- [-]`) no longer show up as open or overdue. They stay in the file unchanged.
+- **Timeline.** Events and blocks that overlap are now shown side by side instead of on top of each other.
+- **Calendars.** A calendar that can't be reached is no longer retried every minute.
+- **Time blocks** on a line you just typed into the file no longer disappear after a reload.
+- **Startup.** The tasks file is now read once Obsidian has finished loading the vault.
+- **Reviews.** A review keeps all its tasks if the file is reread in between. The daily review no longer shows Inbox tasks twice.
+- **Show in file** now also finds lines that don't have a `🆔` yet.
+
+### Changed
+- UI texts follow Obsidian's style guide. Three commands have new names: **Normalize labels**, **Quick add task to inbox** and **Open today sidebar**. Your hotkeys keep working.
+- The "With deadline" filter and the "Deadline" sort are gone. The file format has no deadline, so they were always empty.
+
 ## 1.7.0
 
 ### New
