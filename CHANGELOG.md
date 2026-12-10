@@ -3,6 +3,14 @@
 All notable changes to Sector Tasks are documented here. Versions follow the
 `manifest.json` version; dates are release dates.
 
+## 1.9.0
+
+### New
+- **Sector limits.** Give a sector a maximum number of open tasks under Settings → Sectors, in the *Max* field. When the sector holds more, its count in the sidebar and on the board turns red, for example `17/15`.
+- **Capacity in the weekly review.** The weekly review shows how many tasks you finished per week over the last four weeks, next to how many your first sector holds now. Repeating tasks leave no record when they move on, so they aren't counted.
+- **Plan the week.** On desktop, the weekly review now ends in Upcoming's week view. A **To plan** strip lists your first sector's tasks that have no date yet; drag them onto the days, next to your calendar. The **Plan week** button in the week view opens the strip any time. You can turn the automatic step off under Settings → Sectors.
+- **Holiday mode.** The **Plan an absence (holiday mode)** command moves every repeating task that falls due while you're away to its first date afterwards, so you don't come back to a pile of overdue routines. One-off tasks in that time are listed, and you can choose to move them to the day after. It's done in one step, with Undo.
+
 ## 1.8.1
 
 ### Fixed
