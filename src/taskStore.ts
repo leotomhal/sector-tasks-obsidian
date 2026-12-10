@@ -22,6 +22,8 @@ export class TaskStore {
   lastCompletion: { id: string; title: string; patch: Partial<Task> } | null;
   /** Tasks whose line has no 🆔 yet, so their id only lives until the file is read again. */
   idsNotInFile: Set<string> = new Set();
+  /** False until the tasks file was read once; saving before that would replace it with an empty list. */
+  loaded = false;
   /** Called with the tasks whose due date a change moved later (for \"not today\"). */
   onPostpone?: (tasks: Task[]) => void;
   /** The tasks removed by the last delete (one, or a whole selection), for Undo. */
@@ -53,7 +55,7 @@ export class TaskStore {
     return this.tasks.filter((t) => !t.planning && t.status !== "-").map(cloneTask);
   }
   getPlanningEntries() {
-    return this.tasks.filter((t) => t.planning).map(cloneTask);
+    return this.tasks.filter((t) => t.planning && t.status !== "-").map(cloneTask);
   }
   /**
    * Where a new line goes. Planning entries are kept together under "## Planning"
@@ -166,6 +168,7 @@ export class TaskStore {
     const { blocks, tasks } = this.parseContent(content);
     this.fileModel = { blocks };
     this.tasks = tasks;
+    this.loaded = true;
     this.notify();
   }
   async reloadFromDisk() {
@@ -233,19 +236,20 @@ export class TaskStore {
    * was saved (empty text, or the file changed on disk and the save was dropped).
    */
   async createTaskFromText(text: string, sector?: string): Promise<boolean> {
-    return (await this.createTasksFromLines([text], sector)) === 1;
+    return (await this.createTasksFromLines([text], sector, { dateWords: true })) === 1;
   }
   /**
    * Several quick-capture lines at once (e.g. a pasted list), saved together.
    * List markers ("- ", "* ", "1. ", "- [ ] ") are stripped; empty lines skipped.
    * Returns how many tasks were saved (0 if the save was dropped).
    */
-  async createTasksFromLines(lines: string[], sector?: string): Promise<number> {
+  async createTasksFromLines(lines: string[], sector?: string, options?: { dateWords?: boolean }): Promise<number> {
     const created: Task[] = [];
     for (const raw of lines) {
       let trimmed = stripListMarker(raw).replace(/\s+/g, " ").trim();
       if (!trimmed) continue;
-      if (this.settings.dateWords) {
+      // Only where the user typed the line and sees a preview (inbox field, brain dump).
+      if (options?.dateWords && this.settings.dateWords) {
         const words = extractDateWords(trimmed, todayIso());
         if (words.due) trimmed = `${words.title} \u{1F4C5} ${words.due}`;
       }
@@ -388,8 +392,13 @@ export class TaskStore {
     const task = this.tasks.find((t) => t.id === id);
     if (!task || !task.repeat || task.completed) return;
     const today = todayIso();
-    const fromDate = task.repeat.mode === "completedDate" ? today : task.due || today;
-    const nextDue = nextOccurrence(task.repeat, fromDate);
+    // Count from the current due date (or today, if that's later for a
+    // "when done" rule), and keep going until the date is ahead of both: a
+    // skip never pulls a task closer or leaves it overdue.
+    const due = task.due || today;
+    const fromDate = task.repeat.mode === "completedDate" && today > due ? today : due;
+    let nextDue = nextOccurrence(task.repeat, fromDate);
+    for (let guard = 0; (nextDue <= today || nextDue <= due) && guard < 1000; guard++) nextDue = nextOccurrence(task.repeat, nextDue);
     if (isRepeatEnded(task.repeat, (task.completedOccurrences || []).length, nextDue)) {
       new Notice("There's no later occurrence to skip to.");
       return;
@@ -538,6 +547,13 @@ ${lines.join("\n")}
   }
   // --- Persistence ---------------------------------------------------------
   async save() {
+    if (!this.loaded) {
+      // Still starting up: the list in memory isn't the file yet. Read the file
+      // and drop this change rather than overwrite every task with it.
+      new Notice("The tasks file is still loading. Please try again in a moment.");
+      await this.load();
+      return;
+    }
     const file = await this.ensureFile(this.filePath);
     if (!file) {
       new Notice("Could not write the tasks file. Check its path in the settings.");

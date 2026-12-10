@@ -136,9 +136,10 @@ export function parseTasksRecurrence(raw: string): RepeatRule | undefined {
   const body = text.slice("every".length).trim();
   const mode = /when done/.test(body) ? "completedDate" : "scheduledDate";
   const ends = "never";
-  const intMatch = body.match(/^(\d+)\s+(day|week|weekday|month|year)s?\b/);
+  const intMatch = body.match(/^(\d+)\s+(day|week|weekday|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/);
   const interval = intMatch ? parseInt(intMatch[1], 10) : 1;
-  if (/\bday(s)?\b/.test(body)) {
+  // "every day" / "every 3 days", but not "every month on the last day".
+  if (/^(\d+\s+)?days?\b/.test(body)) {
     return { frequency: "daily", interval, mode, ends, raw: rawTrimmed };
   }
   if (/weekday/.test(body)) {
@@ -204,7 +205,8 @@ export function ordinal(n: number): string {
 }
 export function extractTags(text: string): string[] {
   const out: string[] = [];
-  const re = /(^|\s)#([A-Za-z0-9_\-/]+)/g;
+  // Letters and digits of any script, as in Obsidian tags (#büro, #ınterview).
+  const re = /(^|\s)#([\p{L}\p{N}_\-/]+)/gu;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     out.push(m[2]);
@@ -214,7 +216,7 @@ export function extractTags(text: string): string[] {
 export function stripTags(text: string, tags: string[]): string {
   let out = text;
   for (const t of tags) {
-    out = out.replace(new RegExp(`(^|\\s)#${escapeRe(t)}\\b`, "g"), "$1");
+    out = out.replace(new RegExp(`(^|\\s)#${escapeRe(t)}(?![\\p{L}\\p{N}_\\-/])`, "gu"), "$1");
   }
   return out;
 }

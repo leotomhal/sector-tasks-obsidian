@@ -801,3 +801,31 @@ test("labels lower-case a capital I to i, and repair an earlier dotless ı", () 
   const parsed = parseTaskLine("- [ ] Call #Info #task", "x", 0);
   assert.deepEqual(parsed.task.labels, ["info"]);
 });
+
+test("review fixes: recurrence parsing", () => {
+  const twoMondays = parseTasksRecurrence("every 2 mondays");
+  assert.equal(twoMondays.frequency, "weekly");
+  assert.equal(twoMondays.interval, 2);
+  assert.equal(parseTasksRecurrence("every month on the last day").frequency, "monthly");
+  assert.equal(parseTasksRecurrence("every 3 days").frequency, "daily");
+  assert.equal(parseTasksRecurrence("every day").interval, 1);
+});
+
+test("review fixes: date words leave Tasks fields and English words alone", () => {
+  assert.equal(extractDateWords("Pay rent 🔁 every friday", FRI).due, void 0);
+  assert.equal(extractDateWords("Lie in the sun", FRI).due, void 0);
+  assert.equal(extractDateWords("Check where the cat sat", FRI).due, void 0);
+  assert.equal(extractDateWords("Call Ben fri", FRI).due, "2026-12-04");
+});
+
+test("review fixes: tags with non-ASCII letters, and the old dotless ı repaired", () => {
+  const umlaut = parseTaskLine("- [ ] Ablage #Büro #task", "x", 0);
+  assert.deepEqual(umlaut.task.labels, ["büro"]);
+  assert.equal(umlaut.task.title, "Ablage");
+  const dotless = parseTaskLine("- [ ] Call #ınterview #task", "x", 0);
+  assert.deepEqual(dotless.task.labels, ["interview"]);
+  assert.equal(dotless.task.title, "Call");
+  assert.match(serializeTaskLine(dotless.task), /#interview/);
+  // A tag that only starts like another one isn't cut in half.
+  assert.equal(parseTaskLine("- [ ] Plan #grk #grk2027 #task", "x", 0).task.title, "Plan");
+});

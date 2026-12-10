@@ -3,6 +3,17 @@
 All notable changes to Sector Tasks are documented here. Versions follow the
 `manifest.json` version; dates are release dates.
 
+## 1.8.1
+
+### Fixed
+- **No risk to the tasks file at startup.** If a task was saved in the first moments after Obsidian started, before the tasks file had been read, the file could be replaced by just that one task. Sector Tasks now refuses to save until the file has been read, and asks you to try again.
+- **"Skip this time" never moves a task closer.** With a "when done" rule, skipping counted from today, so a task due in two weeks could jump to tomorrow. It now always moves to an occurrence after both the current date and today.
+- **Dates in words only where you see the preview.** They now apply in the Inbox field and the brain dump only, not to pasted lists or "Add selected lines to inbox". Text with a repeat rule (`Pay rent 🔁 every friday`) is left alone; before, "friday" was taken as the due date and the rule turned yearly. Everyday words at the end ("in the sun", "the cat sat", "wed") no longer become dates.
+- **Labels with letters like ü, ö or ß** (`#Büro`) are now read as labels, as in Obsidian, instead of staying in the title. Labels written with a dotless ı by earlier versions (`#ınterview`) are now actually repaired.
+- **Repeat rules.** `every 2 mondays` repeats every other Monday instead of every Monday. `every month on the last day` is monthly; before, it was read as daily.
+- **Cancelled year-plan entries** (`- [-]`) no longer show up in the year plan.
+- **Show in file** for a line without `🆔` no longer lands on a different task that starts with the same words.
+
 ## 1.8.0
 
 ### New
@@ -21,7 +32,7 @@ All notable changes to Sector Tasks are documented here. Versions follow the
   - `every month on the 31st` drifted to the 28th after February.
   - `every 2 years on july 15` read the day as 2.
   - A sector tag written after the 🔁 rule was lost.
-- **Labels with a capital I.** When Sector Tasks rewrote a line, `#Interview` became `#ınterview` with a dotless ı (Turkish casing rules). Labels now use plain `i`, and labels that already have the dotless ı are repaired the next time their line is saved.
+- **Labels with a capital I.** When Sector Tasks rewrote a line, `#Interview` became `#ınterview` with a dotless ı (Turkish casing rules). Labels now use plain `i`, (see 1.8.1 for the repair of existing ones).
 - **Cancelled tasks** (`- [-]`) no longer show up as open or overdue. They stay in the file unchanged.
 - **Timeline.** Events and blocks that overlap are now shown side by side instead of on top of each other.
 - **Calendars.** A calendar that can't be reached is no longer retried every minute.

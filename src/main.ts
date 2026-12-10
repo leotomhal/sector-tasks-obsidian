@@ -248,7 +248,7 @@ export default class BelkiPlugin extends Plugin {
       this.app,
       this.brainDumpDraft,
       async (lines) => {
-        const saved = await this.store.createTasksFromLines(lines);
+        const saved = await this.store.createTasksFromLines(lines, void 0, { dateWords: true });
         this.refreshBelkiViews();
         return saved;
       },
