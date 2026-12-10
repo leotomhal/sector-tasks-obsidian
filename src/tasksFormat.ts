@@ -58,10 +58,16 @@ export function normalizeSectors(rawSectors?: SectorConfig[]): SectorConfig[] {
       label,
       isWaiting: (entry == null ? void 0 : entry.isWaiting) === true,
       inWeekly: (entry == null ? void 0 : entry.inWeekly) === true,
-      inMonthly: (entry == null ? void 0 : entry.inMonthly) === true
+      inMonthly: (entry == null ? void 0 : entry.inMonthly) === true,
+      limit: normalizeSectorLimit(entry == null ? void 0 : entry.limit)
     });
   }
   return result.length ? result : DEFAULT_SECTORS.map((s) => ({ ...s }));
+}
+/** A sector's limit: a whole number of 1 or more, otherwise no limit. */
+export function normalizeSectorLimit(value?: unknown): number | undefined {
+  const n = typeof value === "number" ? value : typeof value === "string" ? parseInt(value, 10) : NaN;
+  return Number.isInteger(n) && n > 0 ? Math.min(n, 999) : void 0;
 }
 export function applySectorSettings(sectors: SectorConfig[]) {
   const list = sectors && sectors.length ? sectors : DEFAULT_SECTORS;

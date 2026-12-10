@@ -5,7 +5,7 @@ import type BelkiPlugin from "./main";
 import { colorForName } from "./colors";
 import { dedupeLabels, displayLabel, normalizeLabelName } from "./labels";
 import { projectDisplayName } from "./projects";
-import { DEFAULT_SECTORS, SECTOR_TAG_PATTERN, applySectorSettings, isReservedSectorTag, normalizeSectorTag } from "./tasksFormat";
+import { DEFAULT_SECTORS, SECTOR_TAG_PATTERN, applySectorSettings, isReservedSectorTag, normalizeSectorLimit, normalizeSectorTag } from "./tasksFormat";
 import { FONT_OPTIONS, OVERDUE_RANGES, SORT_MODES } from "./types";
 import { confirmAction } from "./views/ConfirmModal";
 
@@ -61,6 +61,7 @@ export const DEFAULT_SETTINGS: BelkiSettings = {
   calendarRefreshMinutes: 30,
   timeBlocking: false,
   upcomingWeekView: false,
+  planWeekAfterReview: true,
   dateWords: true,
   dayStartHour: 8,
   dayEndHour: 18,
@@ -551,6 +552,8 @@ export class BelkiSettingTab extends PluginSettingTab {
       settings.archivePastPlanning = value === true;
     } else if (key === "dateWords") {
       settings.dateWords = value === true;
+    } else if (key === "planWeekAfterReview") {
+      settings.planWeekAfterReview = value === true;
     } else if (key === "postponeAsk") {
       settings.postponeAsk = normalizeAutoDeleteDays(value as number);
     } else if (key === "weeklyIntentionEnabled") {
@@ -804,6 +807,11 @@ export class BelkiSettingTab extends PluginSettingTab {
           control: { type: "number", key: "postponeAsk", min: 0, step: 1, placeholder: "3" }
         },
         {
+          name: "Plan the week after the weekly review",
+          desc: "On desktop, the weekly review ends in the week view of upcoming, with the tasks of your first sector that have no date yet. Drag them onto the days.",
+          control: { type: "toggle", key: "planWeekAfterReview" }
+        },
+        {
           name: "Intention for the week",
           desc: "After the weekly review, ask for one sentence about what should have happened by the end of next week, and show it at the top of today.",
           control: { type: "toggle", key: "weeklyIntentionEnabled" }
@@ -830,7 +838,7 @@ export class BelkiSettingTab extends PluginSettingTab {
       },
       items: this.plugin.settings.sectors.map((sector, index) => ({
         name: `#${sector.tag}`,
-        desc: sector.isWaiting === true ? 'A "waiting for" sector is always reviewed as the final step of weekly and monthly review.' : 'Toggles: include in weekly review \u00b7 include in monthly review \u00b7 treat as "waiting for".',
+        desc: sector.isWaiting === true ? 'A "waiting for" sector is always reviewed as the final step of weekly and monthly review.' : 'Toggles: include in weekly review \u00b7 include in monthly review \u00b7 treat as "waiting for". Max: the most open tasks it should hold.',
         render: (setting: Setting) => this.renderSectorRow(setting, sector, index)
       }))
     };
@@ -876,6 +884,18 @@ export class BelkiSettingTab extends PluginSettingTab {
         this.plugin.refreshBelkiViews();
         this.rerender();
       });
+    });
+    setting.addText((text) => {
+      text.inputEl.type = "number";
+      text.inputEl.min = "0";
+      text.inputEl.addClass("belki-sector-limit");
+      text.setPlaceholder("Max").setValue(sector.limit ? String(sector.limit) : "").onChange(async (value) => {
+        sector.limit = normalizeSectorLimit(value);
+        await this.plugin.saveSettings();
+        this.plugin.refreshBelkiViews();
+      });
+      text.inputEl.setAttr("aria-label", "Most open tasks in this sector (empty: no limit)");
+      text.inputEl.setAttr("title", "Most open tasks in this sector (empty: no limit)");
     });
     setting.addButton((button) => {
       button.setButtonText("Save").setTooltip("Save tag and display name").onClick(() => {
@@ -943,7 +963,8 @@ export class BelkiSettingTab extends PluginSettingTab {
       label: newLabel,
       isWaiting: current.isWaiting === true,
       inWeekly: current.inWeekly === true,
-      inMonthly: current.inMonthly === true
+      inMonthly: current.inMonthly === true,
+      limit: current.limit
     };
     applySectorSettings(sectors);
     if (tagChanged) {
@@ -1424,6 +1445,12 @@ export class BelkiSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
         });
       });
+      new Setting(sectorsSection).setName("Plan the week after the weekly review").setDesc("On desktop, the weekly review ends in the week view of upcoming, with the tasks of your first sector that have no date yet. Drag them onto the days.").addToggle((toggle) => {
+        toggle.setValue(this.plugin.settings.planWeekAfterReview).onChange(async (value) => {
+          this.plugin.settings.planWeekAfterReview = value;
+          await this.plugin.saveSettings();
+        });
+      });
       new Setting(sectorsSection).setName("Intention for the week").setDesc("After the weekly review, ask for one sentence about what should have happened by the end of next week, and show it at the top of today.").addToggle((toggle) => {
         toggle.setValue(this.plugin.settings.weeklyIntentionEnabled).onChange(async (value) => {
           this.plugin.settings.weeklyIntentionEnabled = value;
@@ -1585,6 +1612,18 @@ export class BelkiSettingTab extends PluginSettingTab {
       text.setPlaceholder("Display name").setValue(sector.label).onChange((value) => {
         labelValue = value;
       });
+    });
+    setting.addText((text) => {
+      text.inputEl.type = "number";
+      text.inputEl.min = "0";
+      text.inputEl.addClass("belki-sector-limit");
+      text.setPlaceholder("Max").setValue(sector.limit ? String(sector.limit) : "").onChange(async (value) => {
+        sector.limit = normalizeSectorLimit(value);
+        await this.plugin.saveSettings();
+        this.plugin.refreshBelkiViews();
+      });
+      text.inputEl.setAttr("aria-label", "Most open tasks in this sector (empty: no limit)");
+      text.inputEl.setAttr("title", "Most open tasks in this sector (empty: no limit)");
     });
     setting.addExtraButton((button) => {
       button.setIcon("arrow-up").setTooltip("Move up").setDisabled(index === 0).onClick(() => {

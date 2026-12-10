@@ -34,7 +34,7 @@ __export(main_exports, {
   toSettingsData: () => toSettingsData
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian15 = require("obsidian");
+var import_obsidian16 = require("obsidian");
 
 // src/views/TaskBoardView.ts
 var import_obsidian9 = require("obsidian");
@@ -166,10 +166,15 @@ function normalizeSectors(rawSectors) {
       label,
       isWaiting: (entry == null ? void 0 : entry.isWaiting) === true,
       inWeekly: (entry == null ? void 0 : entry.inWeekly) === true,
-      inMonthly: (entry == null ? void 0 : entry.inMonthly) === true
+      inMonthly: (entry == null ? void 0 : entry.inMonthly) === true,
+      limit: normalizeSectorLimit(entry == null ? void 0 : entry.limit)
     });
   }
   return result.length ? result : DEFAULT_SECTORS.map((s) => ({ ...s }));
+}
+function normalizeSectorLimit(value) {
+  const n = typeof value === "number" ? value : typeof value === "string" ? parseInt(value, 10) : NaN;
+  return Number.isInteger(n) && n > 0 ? Math.min(n, 999) : void 0;
 }
 function applySectorSettings(sectors) {
   const list = sectors && sectors.length ? sectors : DEFAULT_SECTORS;
@@ -9217,6 +9222,7 @@ var DEFAULT_SETTINGS = {
   calendarRefreshMinutes: 30,
   timeBlocking: false,
   upcomingWeekView: false,
+  planWeekAfterReview: true,
   dateWords: true,
   dayStartHour: 8,
   dayEndHour: 18,
@@ -9702,6 +9708,8 @@ var BelkiSettingTab = class extends import_obsidian6.PluginSettingTab {
       settings.archivePastPlanning = value === true;
     } else if (key === "dateWords") {
       settings.dateWords = value === true;
+    } else if (key === "planWeekAfterReview") {
+      settings.planWeekAfterReview = value === true;
     } else if (key === "postponeAsk") {
       settings.postponeAsk = normalizeAutoDeleteDays(value);
     } else if (key === "weeklyIntentionEnabled") {
@@ -9956,6 +9964,11 @@ var BelkiSettingTab = class extends import_obsidian6.PluginSettingTab {
           control: { type: "number", key: "postponeAsk", min: 0, step: 1, placeholder: "3" }
         },
         {
+          name: "Plan the week after the weekly review",
+          desc: "On desktop, the weekly review ends in the week view of upcoming, with the tasks of your first sector that have no date yet. Drag them onto the days.",
+          control: { type: "toggle", key: "planWeekAfterReview" }
+        },
+        {
           name: "Intention for the week",
           desc: "After the weekly review, ask for one sentence about what should have happened by the end of next week, and show it at the top of today.",
           control: { type: "toggle", key: "weeklyIntentionEnabled" }
@@ -9982,7 +9995,7 @@ var BelkiSettingTab = class extends import_obsidian6.PluginSettingTab {
       },
       items: this.plugin.settings.sectors.map((sector, index) => ({
         name: `#${sector.tag}`,
-        desc: sector.isWaiting === true ? 'A "waiting for" sector is always reviewed as the final step of weekly and monthly review.' : 'Toggles: include in weekly review · include in monthly review · treat as "waiting for".',
+        desc: sector.isWaiting === true ? 'A "waiting for" sector is always reviewed as the final step of weekly and monthly review.' : 'Toggles: include in weekly review · include in monthly review · treat as "waiting for". Max: the most open tasks it should hold.',
         render: (setting) => this.renderSectorRow(setting, sector, index)
       }))
     };
@@ -10028,6 +10041,18 @@ var BelkiSettingTab = class extends import_obsidian6.PluginSettingTab {
         this.plugin.refreshBelkiViews();
         this.rerender();
       });
+    });
+    setting.addText((text2) => {
+      text2.inputEl.type = "number";
+      text2.inputEl.min = "0";
+      text2.inputEl.addClass("belki-sector-limit");
+      text2.setPlaceholder("Max").setValue(sector.limit ? String(sector.limit) : "").onChange(async (value) => {
+        sector.limit = normalizeSectorLimit(value);
+        await this.plugin.saveSettings();
+        this.plugin.refreshBelkiViews();
+      });
+      text2.inputEl.setAttr("aria-label", "Most open tasks in this sector (empty: no limit)");
+      text2.inputEl.setAttr("title", "Most open tasks in this sector (empty: no limit)");
     });
     setting.addButton((button) => {
       button.setButtonText("Save").setTooltip("Save tag and display name").onClick(() => {
@@ -10095,7 +10120,8 @@ var BelkiSettingTab = class extends import_obsidian6.PluginSettingTab {
       label: newLabel,
       isWaiting: current.isWaiting === true,
       inWeekly: current.inWeekly === true,
-      inMonthly: current.inMonthly === true
+      inMonthly: current.inMonthly === true,
+      limit: current.limit
     };
     applySectorSettings(sectors);
     if (tagChanged) {
@@ -10574,6 +10600,12 @@ var BelkiSettingTab = class extends import_obsidian6.PluginSettingTab {
           await this.plugin.saveSettings();
         });
       });
+      new import_obsidian6.Setting(sectorsSection).setName("Plan the week after the weekly review").setDesc("On desktop, the weekly review ends in the week view of upcoming, with the tasks of your first sector that have no date yet. Drag them onto the days.").addToggle((toggle) => {
+        toggle.setValue(this.plugin.settings.planWeekAfterReview).onChange(async (value) => {
+          this.plugin.settings.planWeekAfterReview = value;
+          await this.plugin.saveSettings();
+        });
+      });
       new import_obsidian6.Setting(sectorsSection).setName("Intention for the week").setDesc("After the weekly review, ask for one sentence about what should have happened by the end of next week, and show it at the top of today.").addToggle((toggle) => {
         toggle.setValue(this.plugin.settings.weeklyIntentionEnabled).onChange(async (value) => {
           this.plugin.settings.weeklyIntentionEnabled = value;
@@ -10735,6 +10767,18 @@ var BelkiSettingTab = class extends import_obsidian6.PluginSettingTab {
       text2.setPlaceholder("Display name").setValue(sector.label).onChange((value) => {
         labelValue = value;
       });
+    });
+    setting.addText((text2) => {
+      text2.inputEl.type = "number";
+      text2.inputEl.min = "0";
+      text2.inputEl.addClass("belki-sector-limit");
+      text2.setPlaceholder("Max").setValue(sector.limit ? String(sector.limit) : "").onChange(async (value) => {
+        sector.limit = normalizeSectorLimit(value);
+        await this.plugin.saveSettings();
+        this.plugin.refreshBelkiViews();
+      });
+      text2.inputEl.setAttr("aria-label", "Most open tasks in this sector (empty: no limit)");
+      text2.inputEl.setAttr("title", "Most open tasks in this sector (empty: no limit)");
     });
     setting.addExtraButton((button) => {
       button.setIcon("arrow-up").setTooltip("Move up").setDisabled(index === 0).onClick(() => {
@@ -11624,6 +11668,11 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
     this.pickedForBlock = null;
     this.reviewComingUpOpen = true;
     this.reviewCalendarOpen = true;
+    /** Weekly review: tasks finished per week lately, loaded when the review opens. */
+    this.capacityPerWeek = null;
+    this.capacityLoading = false;
+    /** Week view with the \"to plan\" strip open (after the weekly review, or the Plan week button). */
+    this.planWeekOpen = false;
     this.captureDraft = "";
     this.captureInputEl = null;
     this.store = store;
@@ -11909,7 +11958,7 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
       });
       button.createSpan({ cls: "belki-project-dot" }).setCssStyles({ backgroundColor: color.regular });
       button.createSpan({ cls: "belki-nav-label", text: projectDisplayName(cleanProject) });
-      button.createSpan({ cls: "belki-count", text: String(count) });
+      this.markSectorLimit(button.createSpan({ cls: "belki-count", text: String(count) }), cleanProject, count);
       this.enableProjectDrop(button, cleanProject);
       button.addEventListener("click", (event) => {
         this.mode = "projects";
@@ -12016,6 +12065,7 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
       this.render();
       return;
     }
+    this.capacityPerWeek = null;
     this.settings.reviewSession = { type, totalSteps: steps.length, completedSteps: 0, steps, stepIndex: 0, taskIndex: 0 };
     if (type === "weekly" || type === "monthly") {
       this.settings.reviewSession.startedAt = todayIso();
@@ -12065,6 +12115,12 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
     if (session.stepIndex >= session.steps.length) {
       this.settings.reviewSession = null;
       this.stampReviewCompleted(session.type);
+      if (session.type === "weekly" && this.settings.planWeekAfterReview && !import_obsidian9.Platform.isPhone) {
+        this.mode = "upcoming";
+        this.selectedProjects = /* @__PURE__ */ new Set();
+        this.settings.upcomingWeekView = true;
+        this.planWeekOpen = true;
+      }
       await this.saveSettings();
       this.reviewOpen = false;
       new import_obsidian9.Notice(`${reviewTypeLabel(session.type)} complete.`);
@@ -12208,6 +12264,14 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
         });
       }
       main.toggleClass("has-week", this.weekView());
+      if (this.weekView()) {
+        const plan = header.createEl("button", { cls: "belki-week-plan-button", text: this.planWeekOpen ? "Done planning" : "Plan week", attr: { type: "button" } });
+        plan.toggleClass("mod-cta", this.planWeekOpen);
+        plan.addEventListener("click", () => {
+          this.planWeekOpen = !this.planWeekOpen;
+          this.render();
+        });
+      }
     }
     if (this.mode === "today" && this.settings.timeBlocking) {
       main.addClass("has-timeline");
@@ -12523,11 +12587,13 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
         if (this.settings.groupBy === "none") {
           const section2 = this.createSection(parent, projectDisplayName(project), projectTasks.length);
           this.markSectorSection(section2, project);
+          this.markSectorLimit(section2.querySelector(".belki-section-count"), project, projectTasks.length);
           this.enableProjectDrop(section2, project);
           this.renderTaskList(section2, projectTasks);
         } else {
           const projectSection = this.createSection(parent, projectDisplayName(project), projectTasks.length);
           this.markSectorSection(projectSection, project);
+          this.markSectorLimit(projectSection.querySelector(".belki-section-count"), project, projectTasks.length);
           this.enableProjectDrop(projectSection, project);
           const groups = this.groupTasks(projectTasks);
           for (const [groupName, groupTasks] of groups) {
@@ -12675,6 +12741,15 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
     row.createSpan({ cls: "belki-filter-name", text: name });
     row.createSpan({ cls: "belki-row-count", text: String(count) });
     row.addEventListener("click", onClick);
+  }
+  /** "17/15" in red once a sector holds more open tasks than its limit (Settings → Sectors → Max). */
+  markSectorLimit(el, tag, count) {
+    var _a;
+    const limit = (_a = this.settings.sectors.find((s) => s.tag.toLowerCase() === tag.toLowerCase())) == null ? void 0 : _a.limit;
+    if (!el || !limit) return;
+    el.setText(`${count}/${limit}`);
+    el.toggleClass("is-over-limit", count > limit);
+    el.setAttr("aria-label", count > limit ? `${count} open, more than the limit of ${limit}` : `${count} of at most ${limit}`);
   }
   /** Tags a section that holds exactly one sector's tasks, with that sector's color. */
   markSectorSection(section, project) {
@@ -13221,6 +13296,32 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
       void this.store.createTaskInEditor("", { title: e.title, due: taskDueForEvent(e, todayIso()) }).then(() => this.render());
     }).open();
   }
+  /**
+   * Weekly review: how many tasks you finish in a usual week, next to what the
+   * first sector (This week) holds now. Plain numbers, no judgement.
+   */
+  renderReviewCapacity(modal) {
+    if (this.capacityPerWeek === null) {
+      if (!this.capacityLoading) {
+        this.capacityLoading = true;
+        void this.store.completionDatesSince(shiftIsoDate(todayIso(), -27)).then((dates) => {
+          this.capacityPerWeek = Math.round(dates.length / 4);
+          this.capacityLoading = false;
+          if (this.reviewOpen) this.render();
+        });
+      }
+      return;
+    }
+    const first = this.settings.sectors.find((s) => !s.isWaiting);
+    if (!first) return;
+    const open = this.store.getTasks().filter((t) => !t.completed && (normalizeTaskProject(t.project) || "").toLowerCase() === first.tag.toLowerCase()).length;
+    const line = modal.createDiv({ cls: "belki-review-capacity" });
+    const over = this.capacityPerWeek > 0 && open > this.capacityPerWeek;
+    line.toggleClass("is-over", over);
+    line.setText(
+      `You finished about ${this.capacityPerWeek} task${this.capacityPerWeek === 1 ? "" : "s"} a week over the last four weeks (repeating tasks not counted). ${first.label} holds ${open} now${over ? ", more than you usually finish." : "."}`
+    );
+  }
   /** Calendar events in a review: tomorrow (daily) or the next 7 days (weekly), to plan around them. */
   renderReviewCalendar(modal, type) {
     if (!this.calendar.enabled || type !== "daily" && type !== "weekly") return;
@@ -13267,6 +13368,7 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
     const feeds = this.feedsById();
     const events = this.calendar.enabled ? this.calendar.events() : [];
     const planning = this.settings.planningEnabled ? upcomingEntries(this.store.getPlanningEntries(), today, 8) : [];
+    if (this.planWeekOpen) this.renderPlanStrip(parent, active);
     const grid = parent.createDiv({ cls: "belki-week" });
     for (const day of days) {
       const [y, m, d] = day.split("-").map(Number);
@@ -13298,6 +13400,19 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
       const list = col.createDiv({ cls: "belki-week-tasks" });
       for (const task of dayTasks) this.renderWeekCard(list, task);
     }
+  }
+  /** "To plan": the first sector's open tasks without a date, as cards to drag onto the days below. */
+  renderPlanStrip(parent, active) {
+    const first = this.settings.sectors.find((s) => !s.isWaiting);
+    if (!first) return;
+    const undated = this.sortTasks(active.filter((t) => !t.due && (normalizeTaskProject(t.project) || "").toLowerCase() === first.tag.toLowerCase()));
+    const strip = parent.createDiv({ cls: "belki-week-plan" });
+    const head = strip.createDiv({ cls: "belki-week-plan-head" });
+    head.createSpan({ cls: "belki-week-plan-title", text: `To plan · ${first.label}, no date yet` });
+    head.createSpan({ cls: "belki-week-count", text: String(undated.length) });
+    head.createSpan({ cls: "belki-week-plan-hint", text: undated.length ? "Drag each task onto a day." : "Everything has a day. Nice." });
+    const list = strip.createDiv({ cls: "belki-week-plan-list" });
+    for (const task of undated) this.renderWeekCard(list, task);
   }
   /** A compact task card for the week view: check off, click to edit, drag to another day. */
   renderWeekCard(parent, task) {
@@ -13967,6 +14082,7 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
       }
     }
     this.renderReviewCalendar(modal, session.type);
+    if (session.type === "weekly") this.renderReviewCapacity(modal);
     closeButton.addEventListener("click", close);
     const card = modal.createDiv({ cls: "belki-review-card" });
     card.createDiv({ cls: "belki-review-task-label", text: "What do I need to do?" });
@@ -15148,6 +15264,26 @@ var TaskStore = class {
     }
     return out;
   }
+  /**
+   * Completion dates since a day, from the tasks file and its archive note
+   * (completed tasks move there after auto-cleanup). Recurring tasks don't
+   * leave a record when they move on, so they aren't counted.
+   */
+  async completionDatesSince(since) {
+    var _a;
+    const dates = this.tasks.filter((t) => !t.planning && t.completed && isIsoDate(t.completedDate) && (t.completedDate || "") >= since).map((t) => t.completedDate || "");
+    const ids = new Set(this.tasks.map((t) => t.id));
+    const file = this.app.vault.getFileByPath(this.archiveFilePath);
+    if (file) {
+      const content = await this.app.vault.cachedRead(file);
+      for (const line of content.split(/\r?\n/)) {
+        if (!isTaskLine(line) || !hasTaskMarker(line)) continue;
+        const task = (_a = parseTaskLine(line, createId(), 0)) == null ? void 0 : _a.task;
+        if (task && !task.planning && task.completed && !ids.has(task.id) && isIsoDate(task.completedDate) && (task.completedDate || "") >= since) dates.push(task.completedDate || "");
+      }
+    }
+    return dates;
+  }
   /** "Projects" in the belki UI are time sectors. */
   getProjects() {
     return [...SECTOR_TAGS];
@@ -15878,8 +16014,119 @@ var BrainDumpModal = class extends import_obsidian14.Modal {
   }
 };
 
+// src/views/AbsenceModal.ts
+var import_obsidian15 = require("obsidian");
+
+// src/absence.ts
+function planAbsence(tasks, from, to, moveOneOff) {
+  const patches = /* @__PURE__ */ new Map();
+  const recurring = [];
+  const oneOff = [];
+  if (!from || !to || to < from) return { patches, recurring, oneOff };
+  const dayAfter = shiftIsoDate(to, 1);
+  for (const task of tasks) {
+    if (task.completed || task.planning || !task.due || task.due < from || task.due > to) continue;
+    let next;
+    if (task.repeat) {
+      next = task.due;
+      for (let guard = 0; next <= to && guard < 1e3; guard++) next = nextOccurrence(task.repeat, next);
+      if (next <= to) next = dayAfter;
+      recurring.push({ task, next });
+    } else {
+      oneOff.push(task);
+      if (!moveOneOff) continue;
+      next = dayAfter;
+    }
+    const shift = daysBetweenIso(task.due, next);
+    patches.set(task.id, {
+      due: next,
+      scheduled: task.scheduled ? shiftIsoDate(task.scheduled, shift) : task.scheduled,
+      start: task.start ? shiftIsoDate(task.start, shift) : task.start
+    });
+  }
+  return { patches, recurring, oneOff };
+}
+
+// src/views/AbsenceModal.ts
+function shortDate(iso2) {
+  const [y, m, d] = iso2.split("-").map(Number);
+  return new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" }).format(new Date(y, m - 1, d));
+}
+var AbsenceModal = class extends import_obsidian15.Modal {
+  constructor(app, tasks, apply) {
+    super(app);
+    this.tasks = tasks;
+    this.apply = apply;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    this.setTitle("Plan an absence");
+    contentEl.addClass("belki-absence");
+    contentEl.createEl("p", { cls: "belki-confirm-hint", text: "Repeating tasks due while you're away move to their first date after it, so you don't come back to a pile of overdue routines." });
+    const row = contentEl.createDiv({ cls: "belki-editor-row" });
+    const field = (label, value) => {
+      const wrap = row.createDiv({ cls: "belki-editor-field" });
+      const id = `belki-absence-${label.toLowerCase()}`;
+      wrap.createEl("label", { text: label, attr: { for: id } });
+      const input = wrap.createEl("input", { attr: { id, type: "date" } });
+      input.value = value;
+      return input;
+    };
+    const from = field("From", todayIso());
+    const to = field("Until", shiftIsoDate(todayIso(), 7));
+    const oneOffLabel = contentEl.createEl("label", { cls: "belki-editor-inline-label" });
+    const moveOneOff = oneOffLabel.createEl("input", { attr: { type: "checkbox" } });
+    const oneOffText = oneOffLabel.createSpan();
+    const preview = contentEl.createDiv({ cls: "belki-absence-preview" });
+    const actions = contentEl.createDiv({ cls: "modal-button-container" });
+    actions.createEl("button", { text: "Cancel", attr: { type: "button" } }).addEventListener("click", () => this.close());
+    const ok = actions.createEl("button", { cls: "mod-cta", text: "Move tasks", attr: { type: "button" } });
+    const update = () => {
+      const plan = planAbsence(this.tasks, from.value, to.value, moveOneOff.checked);
+      preview.empty();
+      const valid = Boolean(from.value && to.value && to.value >= from.value);
+      oneOffText.setText(valid ? ` Also move one-off tasks to ${shortDate(shiftIsoDate(to.value, 1))}` : " Also move one-off tasks");
+      if (!valid) {
+        preview.setText("Pick a start and an end date.");
+        ok.disabled = true;
+        return;
+      }
+      const list = (title, items) => {
+        if (!items.length) return;
+        preview.createDiv({ cls: "belki-absence-heading", text: title });
+        const ul = preview.createEl("ul");
+        for (const item of items.slice(0, 8)) ul.createEl("li", { text: item });
+        if (items.length > 8) ul.createEl("li", { text: `…and ${items.length - 8} more` });
+      };
+      list(`Repeating (${plan.recurring.length})`, plan.recurring.map(({ task, next }) => `${task.title} → ${shortDate(next)}`));
+      list(`One-off (${plan.oneOff.length})${moveOneOff.checked ? "" : ", staying as they are"}`, plan.oneOff.map((t) => `${t.title} · ${shortDate(t.due || "")}`));
+      if (!plan.recurring.length && !plan.oneOff.length) preview.setText("Nothing is due in that time.");
+      ok.disabled = plan.patches.size === 0;
+      ok.setText(plan.patches.size ? `Move ${plan.patches.size} task${plan.patches.size === 1 ? "" : "s"}` : "Move tasks");
+    };
+    for (const el of [from, to, moveOneOff]) el.addEventListener("change", update);
+    ok.addEventListener("click", () => {
+      const plan = planAbsence(this.tasks, from.value, to.value, moveOneOff.checked);
+      const previous = /* @__PURE__ */ new Map();
+      for (const id of plan.patches.keys()) {
+        const task = this.tasks.find((t) => t.id === id);
+        if (task) previous.set(id, { due: task.due, scheduled: task.scheduled, start: task.start });
+      }
+      this.close();
+      void this.apply(plan.patches, previous).catch((error) => {
+        console.error(error);
+        new import_obsidian15.Notice("Could not move the tasks.");
+      });
+    });
+    update();
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
 // src/main.ts
-var BelkiPlugin = class extends import_obsidian15.Plugin {
+var BelkiPlugin = class extends import_obsidian16.Plugin {
   constructor() {
     super(...arguments);
     this.reloadDebounceTimer = null;
@@ -15951,7 +16198,7 @@ var BelkiPlugin = class extends import_obsidian15.Plugin {
           ...Object.keys(this.settings.labelColors)
         ]);
         await this.saveSettings();
-        new import_obsidian15.Notice("Labels normalized.");
+        new import_obsidian16.Notice("Labels normalized.");
       }
     });
     this.addCommand({
@@ -15980,11 +16227,26 @@ var BelkiPlugin = class extends import_obsidian15.Plugin {
         if (!lines.length || inTasksFile) return false;
         if (!checking) {
           void this.store.createTasksFromLines(lines).then((saved) => {
-            if (saved > 0) new import_obsidian15.Notice(saved === 1 ? "1 task added to the inbox." : `${saved} tasks added to the inbox.`);
+            if (saved > 0) new import_obsidian16.Notice(saved === 1 ? "1 task added to the inbox." : `${saved} tasks added to the inbox.`);
             this.refreshBelkiViews();
           });
         }
         return true;
+      }
+    });
+    this.addCommand({
+      id: "plan-absence",
+      name: "Plan an absence (holiday mode)",
+      callback: () => {
+        new AbsenceModal(this.app, this.store.getTasks(), async (patches, previous) => {
+          await this.store.updateEachTask(patches, { notPostponing: true });
+          const moved = [...patches.keys()].filter((id) => this.store.getTasks().some((t) => {
+            var _a;
+            return t.id === id && t.due === ((_a = patches.get(id)) == null ? void 0 : _a.due);
+          })).length;
+          if (!moved) return;
+          this.store.showUndoNotice(`Moved ${moved} task${moved === 1 ? "" : "s"} past your absence.`, () => this.store.updateEachTask(previous, { notPostponing: true }));
+        }).open();
       }
     });
     this.addCommand({
@@ -16157,6 +16419,7 @@ var BelkiPlugin = class extends import_obsidian15.Plugin {
       calendarRefreshMinutes: Math.max(5, normalizeAutoDeleteDays(saved == null ? void 0 : saved.calendarRefreshMinutes) || 30),
       timeBlocking: (saved == null ? void 0 : saved.timeBlocking) === true,
       upcomingWeekView: (saved == null ? void 0 : saved.upcomingWeekView) === true,
+      planWeekAfterReview: (saved == null ? void 0 : saved.planWeekAfterReview) !== false,
       dateWords: (saved == null ? void 0 : saved.dateWords) !== false,
       dayStartHour: normalizeHour(saved == null ? void 0 : saved.dayStartHour, 8),
       dayEndHour: normalizeHour(saved == null ? void 0 : saved.dayEndHour, 18),
@@ -16217,7 +16480,7 @@ var BelkiPlugin = class extends import_obsidian15.Plugin {
     const entries = bundledReleaseNotes();
     const entry = entries.find((e) => e.version === this.manifest.version) || entries[0];
     if (!entry) {
-      new import_obsidian15.Notice("No release notes found.");
+      new import_obsidian16.Notice("No release notes found.");
       return;
     }
     new ReleaseNotesModal(this.app, [entry]).open();
@@ -16234,7 +16497,7 @@ var BelkiPlugin = class extends import_obsidian15.Plugin {
     try {
       await this.store.reloadFromDisk();
     } catch (error) {
-      new import_obsidian15.Notice("Could not reload the tasks file.");
+      new import_obsidian16.Notice("Could not reload the tasks file.");
       console.error(error);
     }
   }
@@ -16242,7 +16505,7 @@ var BelkiPlugin = class extends import_obsidian15.Plugin {
     const days = this.settings.autoDeleteCompletedAfterDays;
     if (!Number.isInteger(days) || days <= 0) {
       if (manual) {
-        new import_obsidian15.Notice("Auto-delete is off. Set a number of days in the settings first.");
+        new import_obsidian16.Notice("Auto-delete is off. Set a number of days in the settings first.");
       }
       return;
     }
@@ -16253,18 +16516,18 @@ var BelkiPlugin = class extends import_obsidian15.Plugin {
       if (manual) {
         const noDate = completed.filter((t) => !isIsoDate(t.completedDate)).length;
         const extra = noDate ? ` (${noDate} completed task${noDate === 1 ? "" : "s"} without a ✅ date are never removed)` : "";
-        new import_obsidian15.Notice(`Nothing to clean up: no completed tasks older than ${days} days${extra}.`);
+        new import_obsidian16.Notice(`Nothing to clean up: no completed tasks older than ${days} days${extra}.`);
       }
       return;
     }
     const archived = await this.store.archiveCompletedTasks(tasks);
     if (!archived) {
-      new import_obsidian15.Notice("Could not write the archive file, so completed tasks were kept.");
+      new import_obsidian16.Notice("Could not write the archive file, so completed tasks were kept.");
       return;
     }
     await this.store.deleteManyTasks(tasks.map((t) => t.id));
     this.refreshBelkiViews();
-    new import_obsidian15.Notice(`Archived and removed ${tasks.length} completed task${tasks.length === 1 ? "" : "s"} older than ${days} days.`);
+    new import_obsidian16.Notice(`Archived and removed ${tasks.length} completed task${tasks.length === 1 ? "" : "s"} older than ${days} days.`);
   }
   refreshBelkiViews() {
     for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_BELKI)) {
@@ -16350,10 +16613,10 @@ var BelkiPlugin = class extends import_obsidian15.Plugin {
       await this.pruneCompletedTasks();
       if (this.settings.planningEnabled && this.settings.archivePastPlanning) {
         const moved = await this.store.archivePastPlanning((/* @__PURE__ */ new Date()).getFullYear());
-        if (moved > 0) new import_obsidian15.Notice(`Moved ${moved} planning entr${moved === 1 ? "y" : "ies"} from past years to the archive note.`);
+        if (moved > 0) new import_obsidian16.Notice(`Moved ${moved} planning entr${moved === 1 ? "y" : "ies"} from past years to the archive note.`);
       }
     } catch (error) {
-      new import_obsidian15.Notice("Could not open the tasks file. The developer console has details.");
+      new import_obsidian16.Notice("Could not open the tasks file. The developer console has details.");
       console.error("[belki] Failed to initialize task storage.", error, {
         dataFolderPath: this.settings.dataFolderPath,
         tasksFilePath: this.settings.tasksFilePath
@@ -16374,6 +16637,7 @@ var __testables = {
   titleAsLink,
   taskDueForEvent,
   layoutLanes,
+  planAbsence,
   repairDotlessI,
   hasTaskMarker,
   isPostponement,

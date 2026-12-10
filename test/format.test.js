@@ -56,6 +56,7 @@ const {
   titleAsLink,
   taskDueForEvent,
   layoutLanes,
+  planAbsence,
   repairDotlessI,
   hasTaskMarker,
   isPostponement,
@@ -837,4 +838,19 @@ test("review fixes: tags with non-ASCII letters, and the old dotless ı repaired
   assert.equal(hasTaskMarker("- [ ] X #taskä"), false);
   // A tag that only starts like another one isn't cut in half.
   assert.equal(parseTaskLine("- [ ] Plan #grk #grk2027 #task", "x", 0).task.title, "Plan");
+});
+
+test("planAbsence moves repeating tasks past the absence and lists one-offs", () => {
+  const weekly = { id: "w", title: "Backup", due: "2026-12-21", completed: false, repeat: parseTasksRecurrence("every week"), labels: [] };
+  const daily = { id: "d", title: "Mail", due: "2026-12-22", completed: false, repeat: parseTasksRecurrence("every day"), labels: [] };
+  const once = { id: "o", title: "Call Anna", due: "2026-12-23", completed: false, labels: [] };
+  const later = { id: "l", title: "Later", due: "2027-01-15", completed: false, repeat: parseTasksRecurrence("every week"), labels: [] };
+  const plan = planAbsence([weekly, daily, once, later], "2026-12-20", "2027-01-03", false);
+  assert.equal(plan.patches.get("w").due, "2027-01-04");
+  assert.equal(plan.patches.get("d").due, "2027-01-04");
+  assert.equal(plan.patches.has("o"), false);
+  assert.equal(plan.oneOff.length, 1);
+  assert.equal(plan.patches.has("l"), false);
+  assert.equal(planAbsence([once], "2026-12-20", "2027-01-03", true).patches.get("o").due, "2027-01-04");
+  assert.equal(planAbsence([once], "2027-01-03", "2026-12-20", true).patches.size, 0);
 });

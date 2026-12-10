@@ -144,6 +144,25 @@ export class TaskStore {
     }
     return out;
   }
+  /**
+   * Completion dates since a day, from the tasks file and its archive note
+   * (completed tasks move there after auto-cleanup). Recurring tasks don't
+   * leave a record when they move on, so they aren't counted.
+   */
+  async completionDatesSince(since: string): Promise<string[]> {
+    const dates = this.tasks.filter((t) => !t.planning && t.completed && isIsoDate(t.completedDate) && (t.completedDate || "") >= since).map((t) => t.completedDate || "");
+    const ids = new Set(this.tasks.map((t) => t.id));
+    const file = this.app.vault.getFileByPath(this.archiveFilePath);
+    if (file) {
+      const content = await this.app.vault.cachedRead(file);
+      for (const line of content.split(/\r?\n/)) {
+        if (!isTaskLine(line) || !hasTaskMarker(line)) continue;
+        const task = parseTaskLine(line, createId(), 0)?.task;
+        if (task && !task.planning && task.completed && !ids.has(task.id) && isIsoDate(task.completedDate) && (task.completedDate || "") >= since) dates.push(task.completedDate || "");
+      }
+    }
+    return dates;
+  }
   /** "Projects" in the belki UI are time sectors. */
   getProjects() {
     return [...SECTOR_TAGS];

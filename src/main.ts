@@ -18,6 +18,8 @@ import { BelkiSettingTab, DEFAULT_SETTINGS, normalizeAutoDeleteDays, normalizeDa
 import { bundledReleaseNotes, compareVersions, parseChangelog, releaseNotesSince } from "./changelog";
 import { ReleaseNotesModal } from "./views/ReleaseNotesModal";
 import { BrainDumpModal, brainDumpLines } from "./views/BrainDumpModal";
+import { AbsenceModal } from "./views/AbsenceModal";
+import { planAbsence } from "./absence";
 import { PostponeModal, editWeeklyIntention, longTermSector } from "./views/NudgeModals";
 import { intentionIsCurrent, isPostponement, prunePostponeCounts } from "./postpone";
 import { dateForWords, extractDateWords } from "./dateWords";
@@ -139,6 +141,18 @@ export default class BelkiPlugin extends Plugin {
           });
         }
         return true;
+      }
+    });
+    this.addCommand({
+      id: "plan-absence",
+      name: "Plan an absence (holiday mode)",
+      callback: () => {
+        new AbsenceModal(this.app, this.store.getTasks(), async (patches, previous) => {
+          await this.store.updateEachTask(patches, { notPostponing: true });
+          const moved = [...patches.keys()].filter((id) => this.store.getTasks().some((t) => t.id === id && t.due === patches.get(id)?.due)).length;
+          if (!moved) return;
+          this.store.showUndoNotice(`Moved ${moved} task${moved === 1 ? "" : "s"} past your absence.`, () => this.store.updateEachTask(previous, { notPostponing: true }));
+        }).open();
       }
     });
     this.addCommand({
@@ -310,6 +324,7 @@ export default class BelkiPlugin extends Plugin {
       calendarRefreshMinutes: Math.max(5, normalizeAutoDeleteDays(saved == null ? void 0 : saved.calendarRefreshMinutes) || 30),
       timeBlocking: (saved == null ? void 0 : saved.timeBlocking) === true,
       upcomingWeekView: (saved == null ? void 0 : saved.upcomingWeekView) === true,
+      planWeekAfterReview: (saved == null ? void 0 : saved.planWeekAfterReview) !== false,
       dateWords: (saved == null ? void 0 : saved.dateWords) !== false,
       dayStartHour: normalizeHour(saved == null ? void 0 : saved.dayStartHour, 8),
       dayEndHour: normalizeHour(saved == null ? void 0 : saved.dayEndHour, 18),
@@ -540,6 +555,7 @@ export const __testables = {
   titleAsLink,
   taskDueForEvent,
   layoutLanes,
+  planAbsence,
   repairDotlessI,
   hasTaskMarker,
   isPostponement,

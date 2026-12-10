@@ -105,6 +105,8 @@ export interface SectorConfig {
   isWaiting?: boolean;
   inWeekly?: boolean;
   inMonthly?: boolean;
+  /** Most open tasks this sector should hold; the count turns red above it (0/undefined = no limit). */
+  limit?: number;
 }
 
 export interface FileBlock {
@@ -190,6 +192,8 @@ export interface BelkiSettings {
   timeBlocking: boolean;
   /** Upcoming as seven day columns instead of a list (desktop). */
   upcomingWeekView: boolean;
+  /** After the weekly review, open the week view with the undated tasks of the first sector to plan. */
+  planWeekAfterReview: boolean;
   /** Read dates written as words when capturing ("… fr", "morgen …", "15.12."). */
   dateWords: boolean;
   dayStartHour: number;
