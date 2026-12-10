@@ -99,6 +99,11 @@ export class TaskBoardView extends ItemView {
   pickedForBlock: string | null = null;
   reviewComingUpOpen = true;
   reviewCalendarOpen = true;
+  /** Weekly review: tasks finished per week lately, loaded when the review opens. */
+  capacityPerWeek: number | null = null;
+  capacityLoading = false;
+  /** Week view with the \"to plan\" strip open (after the weekly review, or the Plan week button). */
+  planWeekOpen = false;
   searchQuery: string;
   searchOpen: boolean;
   composerOpen: boolean;
@@ -405,7 +410,7 @@ export class TaskBoardView extends ItemView {
       });
       button.createSpan({ cls: "belki-project-dot" }).setCssStyles({ backgroundColor: color.regular });
       button.createSpan({ cls: "belki-nav-label", text: projectDisplayName(cleanProject) });
-      button.createSpan({ cls: "belki-count", text: String(count) });
+      this.markSectorLimit(button.createSpan({ cls: "belki-count", text: String(count) }), cleanProject, count);
       this.enableProjectDrop(button, cleanProject);
       button.addEventListener("click", (event) => {
         this.mode = "projects";
@@ -514,6 +519,7 @@ export class TaskBoardView extends ItemView {
       this.render();
       return;
     }
+    this.capacityPerWeek = null;
     this.settings.reviewSession = { type, totalSteps: steps.length, completedSteps: 0, steps, stepIndex: 0, taskIndex: 0 };
     if (type === "weekly" || type === "monthly") {
       this.settings.reviewSession.startedAt = todayIso();
@@ -563,6 +569,12 @@ export class TaskBoardView extends ItemView {
     if (session.stepIndex >= session.steps.length) {
       this.settings.reviewSession = null;
       this.stampReviewCompleted(session.type);
+      if (session.type === "weekly" && this.settings.planWeekAfterReview && !Platform.isPhone) {
+        this.mode = "upcoming";
+        this.selectedProjects = new Set();
+        this.settings.upcomingWeekView = true;
+        this.planWeekOpen = true;
+      }
       await this.saveSettings();
       this.reviewOpen = false;
       new Notice(`${reviewTypeLabel(session.type)} complete.`);
@@ -709,6 +721,14 @@ export class TaskBoardView extends ItemView {
         });
       }
       main.toggleClass("has-week", this.weekView());
+      if (this.weekView()) {
+        const plan = header.createEl("button", { cls: "belki-week-plan-button", text: this.planWeekOpen ? "Done planning" : "Plan week", attr: { type: "button" } });
+        plan.toggleClass("mod-cta", this.planWeekOpen);
+        plan.addEventListener("click", () => {
+          this.planWeekOpen = !this.planWeekOpen;
+          this.render();
+        });
+      }
     }
     if (this.mode === "today" && this.settings.timeBlocking) {
       main.addClass("has-timeline");
@@ -1041,11 +1061,13 @@ export class TaskBoardView extends ItemView {
         if (this.settings.groupBy === "none") {
           const section2 = this.createSection(parent, projectDisplayName(project), projectTasks.length);
           this.markSectorSection(section2, project);
+          this.markSectorLimit(section2.querySelector(".belki-section-count"), project, projectTasks.length);
           this.enableProjectDrop(section2, project);
           this.renderTaskList(section2, projectTasks);
         } else {
           const projectSection = this.createSection(parent, projectDisplayName(project), projectTasks.length);
           this.markSectorSection(projectSection, project);
+          this.markSectorLimit(projectSection.querySelector(".belki-section-count"), project, projectTasks.length);
           this.enableProjectDrop(projectSection, project);
           const groups = this.groupTasks(projectTasks);
           for (const [groupName, groupTasks] of groups) {
@@ -1193,6 +1215,14 @@ export class TaskBoardView extends ItemView {
     row.createSpan({ cls: "belki-filter-name", text: name });
     row.createSpan({ cls: "belki-row-count", text: String(count) });
     row.addEventListener("click", onClick);
+  }
+  /** "17/15" in red once a sector holds more open tasks than its limit (Settings → Sectors → Max). */
+  markSectorLimit(el: Element | null, tag: string, count: number) {
+    const limit = this.settings.sectors.find((s) => s.tag.toLowerCase() === tag.toLowerCase())?.limit;
+    if (!el || !limit) return;
+    el.setText(`${count}/${limit}`);
+    el.toggleClass("is-over-limit", count > limit);
+    el.setAttr("aria-label", count > limit ? `${count} open, more than the limit of ${limit}` : `${count} of at most ${limit}`);
   }
   /** Tags a section that holds exactly one sector's tasks, with that sector's color. */
   markSectorSection(section: HTMLElement, project: string) {
@@ -1740,6 +1770,33 @@ export class TaskBoardView extends ItemView {
       void this.store.createTaskInEditor("", { title: e.title, due: taskDueForEvent(e, todayIso()) }).then(() => this.render());
     }).open();
   }
+  /**
+   * Weekly review: how many tasks you finish in a usual week, next to what the
+   * first sector (This week) holds now. Plain numbers, no judgement.
+   */
+  renderReviewCapacity(modal: HTMLElement) {
+    if (this.capacityPerWeek === null) {
+      if (!this.capacityLoading) {
+        this.capacityLoading = true;
+        void this.store.completionDatesSince(shiftIsoDate(todayIso(), -27)).then((dates) => {
+          this.capacityPerWeek = Math.round(dates.length / 4);
+          this.capacityLoading = false;
+          if (this.reviewOpen) this.render();
+        });
+      }
+      return;
+    }
+    const first = this.settings.sectors.find((s) => !s.isWaiting);
+    if (!first) return;
+    const open = this.store.getTasks().filter((t) => !t.completed && (normalizeTaskProject(t.project) || "").toLowerCase() === first.tag.toLowerCase()).length;
+    const line = modal.createDiv({ cls: "belki-review-capacity" });
+    const over = this.capacityPerWeek > 0 && open > this.capacityPerWeek;
+    line.toggleClass("is-over", over);
+    line.setText(
+      `You finished about ${this.capacityPerWeek} task${this.capacityPerWeek === 1 ? "" : "s"} a week over the last four weeks (repeating tasks not counted). ` +
+      `${first.label} holds ${open} now${over ? ", more than you usually finish." : "."}`
+    );
+  }
   /** Calendar events in a review: tomorrow (daily) or the next 7 days (weekly), to plan around them. */
   renderReviewCalendar(modal: HTMLElement, type: string) {
     if (!this.calendar.enabled || (type !== "daily" && type !== "weekly")) return;
@@ -1780,6 +1837,7 @@ export class TaskBoardView extends ItemView {
     const feeds = this.feedsById();
     const events = this.calendar.enabled ? this.calendar.events() : [];
     const planning = this.settings.planningEnabled ? upcomingEntries(this.store.getPlanningEntries(), today, 8) : [];
+    if (this.planWeekOpen) this.renderPlanStrip(parent, active);
     const grid = parent.createDiv({ cls: "belki-week" });
     for (const day of days) {
       const [y, m, d] = day.split("-").map(Number);
@@ -1811,6 +1869,19 @@ export class TaskBoardView extends ItemView {
       const list = col.createDiv({ cls: "belki-week-tasks" });
       for (const task of dayTasks) this.renderWeekCard(list, task);
     }
+  }
+  /** "To plan": the first sector's open tasks without a date, as cards to drag onto the days below. */
+  renderPlanStrip(parent: HTMLElement, active: Task[]) {
+    const first = this.settings.sectors.find((s) => !s.isWaiting);
+    if (!first) return;
+    const undated = this.sortTasks(active.filter((t) => !t.due && (normalizeTaskProject(t.project) || "").toLowerCase() === first.tag.toLowerCase()));
+    const strip = parent.createDiv({ cls: "belki-week-plan" });
+    const head = strip.createDiv({ cls: "belki-week-plan-head" });
+    head.createSpan({ cls: "belki-week-plan-title", text: `To plan \u00b7 ${first.label}, no date yet` });
+    head.createSpan({ cls: "belki-week-count", text: String(undated.length) });
+    head.createSpan({ cls: "belki-week-plan-hint", text: undated.length ? "Drag each task onto a day." : "Everything has a day. Nice." });
+    const list = strip.createDiv({ cls: "belki-week-plan-list" });
+    for (const task of undated) this.renderWeekCard(list, task);
   }
   /** A compact task card for the week view: check off, click to edit, drag to another day. */
   renderWeekCard(parent: HTMLElement, task: Task) {
@@ -2462,6 +2533,7 @@ export class TaskBoardView extends ItemView {
       }
     }
     this.renderReviewCalendar(modal, session.type);
+    if (session.type === "weekly") this.renderReviewCapacity(modal);
     closeButton.addEventListener("click", close);
     const card = modal.createDiv({ cls: "belki-review-card" });
     card.createDiv({ cls: "belki-review-task-label", text: "What do I need to do?" });
