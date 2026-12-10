@@ -136,23 +136,27 @@ export function parseTasksRecurrence(raw: string): RepeatRule | undefined {
   const body = text.slice("every".length).trim();
   const mode = /when done/.test(body) ? "completedDate" : "scheduledDate";
   const ends = "never";
-  const intMatch = body.match(/^(\d+)\s+(day|week|weekday|month|year)s?\b/);
-  const interval = intMatch ? parseInt(intMatch[1], 10) : 1;
-  if (/\bday(s)?\b/.test(body)) {
+  // "every 3 weeks", "every other day" (= 2).
+  const intMatch = body.match(/^(\d+|other)\s+(day|week|weekday|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/);
+  const interval = intMatch ? (intMatch[1] === "other" ? 2 : parseInt(intMatch[1], 10)) : 1;
+  // "every day" / "every 3 days" / "every other day", but not "every month on the last day".
+  if (/^((\d+|other)\s+)?days?\b/.test(body)) {
     return { frequency: "daily", interval, mode, ends, raw: rawTrimmed };
   }
   if (/weekday/.test(body)) {
     return { frequency: "weekdays", interval, mode, ends, raw: rawTrimmed };
   }
   // "every monday" (no "week") is weekly on that day, as in the Tasks plugin.
-  const weekdayOnly = Object.keys(WEEKDAY_INDEX).find((d) => new RegExp(`^(\\d+\\s+)?${d}s?\\b`).test(body));
+  const weekdayOnly = Object.keys(WEEKDAY_INDEX).find((d) => new RegExp(`^((\\d+|other)\\s+)?${d}s?\\b`).test(body));
   if (/\bweek(s)?\b/.test(body) || weekdayOnly) {
     const wd = Object.keys(WEEKDAY_INDEX).find((d) => body.includes(d));
     return { frequency: "weekly", interval, mode, ends, weekday: wd ? WEEKDAY_INDEX[wd] : void 0, raw: rawTrimmed };
   }
   if (/\bmonth(s)?\b/.test(body)) {
     const domMatch = body.match(/on the (\d+)/);
-    return { frequency: "monthly", interval, mode, ends, dayOfMonth: domMatch ? parseInt(domMatch[1], 10) : void 0, raw: rawTrimmed };
+    // "on the last day": 31, which every month clamps to its own last day.
+    const dayOfMonth = domMatch ? parseInt(domMatch[1], 10) : /\blast day\b/.test(body) ? 31 : void 0;
+    return { frequency: "monthly", interval, mode, ends, dayOfMonth, raw: rawTrimmed };
   }
   const yearMonth = Object.keys(MONTH_INDEX).find((m) => body.includes(m));
   if (/\byear(s)?\b/.test(body) || yearMonth) {
@@ -204,7 +208,8 @@ export function ordinal(n: number): string {
 }
 export function extractTags(text: string): string[] {
   const out: string[] = [];
-  const re = /(^|\s)#([A-Za-z0-9_\-/]+)/g;
+  // Letters and digits of any script, as in Obsidian tags (#büro, #ınterview).
+  const re = /(^|\s)#([\p{L}\p{N}_\-/]+)/gu;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     out.push(m[2]);
@@ -214,7 +219,7 @@ export function extractTags(text: string): string[] {
 export function stripTags(text: string, tags: string[]): string {
   let out = text;
   for (const t of tags) {
-    out = out.replace(new RegExp(`(^|\\s)#${escapeRe(t)}\\b`, "g"), "$1");
+    out = out.replace(new RegExp(`(^|\\s)#${escapeRe(t)}(?![\\p{L}\\p{N}_\\-/])`, "gu"), "$1");
   }
   return out;
 }
@@ -333,15 +338,15 @@ export function serializeTaskLine(task: Task, indent = 0): string {
 export function ensureSectorInLine(line: string, sector?: string): string {
   if (!sector) return line;
   const tag = `#${sector}`;
-  if (new RegExp(`(^|\\s)${tag}\\b`, "i").test(line)) return line;
-  const markerRe = new RegExp(`(#${TASK_MARKER_TAG})\\b`, "i");
+  if (new RegExp(`(^|\\s)${escapeRe(tag)}(?![\\p{L}\\p{N}_\\-/])`, "iu").test(line)) return line;
+  const markerRe = new RegExp(`(#${TASK_MARKER_TAG})(?![\\p{L}\\p{N}_\\-/])`, "iu");
   if (markerRe.test(line)) {
     return line.replace(markerRe, `$1 ${tag}`);
   }
   return `${line} ${tag}`;
 }
 export function ensureTaskMarker(line: string): string {
-  if (new RegExp(`(^|\\s)#${TASK_MARKER_TAG}\\b`, "i").test(line)) return line;
+  if (new RegExp(`(^|\\s)#${TASK_MARKER_TAG}(?![\\p{L}\\p{N}_\\-/])`, "iu").test(line)) return line;
   const boxMatch = line.match(/^(\s*[-*]\s*\[[ xX]\]\s*)(.*)$/);
   if (boxMatch) return `${boxMatch[1]}${boxMatch[2]} #${TASK_MARKER_TAG}`.replace(/\s+#/, " #");
   return `${line} #${TASK_MARKER_TAG}`;
@@ -350,5 +355,5 @@ export function isTaskLine(line: string): boolean {
   return TASK_LINE.test(line);
 }
 export function hasTaskMarker(line: string): boolean {
-  return new RegExp(`(^|\\s)#${TASK_MARKER_TAG}\\b`, "i").test(line);
+  return new RegExp(`(^|\\s)#${TASK_MARKER_TAG}(?![\\p{L}\\p{N}_\\-/])`, "iu").test(line);
 }

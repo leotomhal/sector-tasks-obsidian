@@ -69,7 +69,7 @@ export function dateForWords(words: string, today: string, short: boolean): stri
 }
 
 /** Short names that are also everyday words at the end of a title ("mach das so", "things to do"). */
-const NOT_AT_END = new Set(["so", "do"]);
+const NOT_AT_END = new Set(["so", "do", "sun", "sat", "wed"]);
 
 /** Candidate expressions: two words ("nächste woche", "in 3 tagen" is three) before one. */
 const EXPRESSION_LENGTHS = [3, 2, 1];
@@ -89,7 +89,9 @@ export interface DateWordsResult {
  */
 export function extractDateWords(text: string, today: string): DateWordsResult {
   const source = text.trim();
-  if (!source || source.includes("\u{1F4C5}")) return { title: source };
+  // Text that already has Tasks fields is left alone: "Pay rent 🔁 every friday"
+  // must keep its rule, not lose "friday" to a due date.
+  if (!source || /[\u{1F4C5}\u{1F501}\u23F3\u{1F6EB}\u2795\u2705\u274C]/u.test(source)) return { title: source };
 
   // End: "… fr", "… in 3 tagen", "… 15.12." (before any trailing #tags).
   const tail = /((?:\s+#[^\s#]+)*)$/.exec(source);

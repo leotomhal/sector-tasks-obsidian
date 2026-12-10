@@ -56,6 +56,8 @@ const {
   titleAsLink,
   taskDueForEvent,
   layoutLanes,
+  repairDotlessI,
+  hasTaskMarker,
   isPostponement,
   prunePostponeCounts,
   intentionIsCurrent,
@@ -794,10 +796,45 @@ test("a sector tag after the repeat rule is still the sector", () => {
   assert.equal(parsed.task.repeat.raw, "every week");
 });
 
-test("labels lower-case a capital I to i, and repair an earlier dotless ı", () => {
+test("labels lower-case a capital I to i; Turkish labels stay as written", () => {
   assert.equal(normalizeLabelName("Interview"), "interview");
-  assert.equal(normalizeLabelName("#ınterview"), "interview");
-  assert.equal(normalizeLabelName("İstanbul"), "istanbul");
+  assert.equal(normalizeLabelName("kırmızı"), "kırmızı");
+  assert.equal(repairDotlessI("ınterview"), "interview");
   const parsed = parseTaskLine("- [ ] Call #Info #task", "x", 0);
   assert.deepEqual(parsed.task.labels, ["info"]);
+});
+
+test("review fixes: recurrence parsing", () => {
+  const twoMondays = parseTasksRecurrence("every 2 mondays");
+  assert.equal(twoMondays.frequency, "weekly");
+  assert.equal(twoMondays.interval, 2);
+  assert.equal(parseTasksRecurrence("every month on the last day").frequency, "monthly");
+  assert.equal(parseTasksRecurrence("every 3 days").frequency, "daily");
+  assert.equal(parseTasksRecurrence("every day").interval, 1);
+  const other = parseTasksRecurrence("every other day");
+  assert.equal(other.frequency, "daily");
+  assert.equal(other.interval, 2);
+  const last = parseTasksRecurrence("every month on the last day");
+  assert.equal(nextOccurrence(last, "2026-02-28"), "2026-03-31");
+  assert.equal(nextOccurrence(last, "2026-04-30"), "2026-05-31");
+});
+
+test("review fixes: date words leave Tasks fields and English words alone", () => {
+  assert.equal(extractDateWords("Pay rent 🔁 every friday", FRI).due, void 0);
+  assert.equal(extractDateWords("Lie in the sun", FRI).due, void 0);
+  assert.equal(extractDateWords("Check where the cat sat", FRI).due, void 0);
+  assert.equal(extractDateWords("Call Ben fri", FRI).due, "2026-12-04");
+});
+
+test("review fixes: tags with non-ASCII letters, and the old dotless ı repaired", () => {
+  const umlaut = parseTaskLine("- [ ] Ablage #Büro #task", "x", 0);
+  assert.deepEqual(umlaut.task.labels, ["büro"]);
+  assert.equal(umlaut.task.title, "Ablage");
+  const dotless = parseTaskLine("- [ ] Call #ınterview #task", "x", 0);
+  assert.deepEqual(dotless.task.labels, ["ınterview"]); // read as a label; repaired only by "Normalize labels"
+  assert.equal(dotless.task.title, "Call");
+  assert.equal(parseTaskLine("- [ ] X #taskä", "x", 0).task.labels.includes("taskä"), true);
+  assert.equal(hasTaskMarker("- [ ] X #taskä"), false);
+  // A tag that only starts like another one isn't cut in half.
+  assert.equal(parseTaskLine("- [ ] Plan #grk #grk2027 #task", "x", 0).task.title, "Plan");
 });
