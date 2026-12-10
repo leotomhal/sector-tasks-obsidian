@@ -3,7 +3,7 @@ import type { BelkiSettings, Task } from "./types";
 import { TaskBoardView, VIEW_TYPE_BELKI } from "./views/TaskBoardView";
 import { TodaySidebarView, VIEW_TYPE_BELKI_TODAY } from "./views/TodaySidebarView";
 import { addDaysIso, isIsoDate, todayIso } from "./dateUtils";
-import { dedupeLabels, normalizeLabelName } from "./labels";
+import { dedupeLabels, normalizeLabelName, repairDotlessI } from "./labels";
 import { cleanProjectName, uniqueRealProjects } from "./projects";
 import { nextOccurrence } from "./repeatUtils";
 import { findWaitingSector, normalizeReviewSession } from "./review";
@@ -25,7 +25,7 @@ import { normalizeTaskProject } from "./projects";
 import { fillNoteTemplate, linkedNoteName, linkedNoteNames, noteNameFromTitle, titleAsLink } from "./notes";
 import { layoutLanes, taskDueForEvent } from "./views/dayPlan";
 import { TaskStore, completionUndoPatch, stripListMarker, reinsertDeletedTask, restoreDeletedTasks, snapshotDeletion } from "./taskStore";
-import { applySectorSettings, ordinal, ensureSectorInLine, ensureTaskMarker, extractTags, normalizeSectors, parseTaskLine, parseTasksRecurrence, serializeTaskLine, serializeTasksRecurrence } from "./tasksFormat";
+import { applySectorSettings, hasTaskMarker, ordinal, ensureSectorInLine, ensureTaskMarker, extractTags, normalizeSectors, parseTaskLine, parseTasksRecurrence, serializeTaskLine, serializeTasksRecurrence } from "./tasksFormat";
 
 export default class BelkiPlugin extends Plugin {
   settings: BelkiSettings;
@@ -540,6 +540,8 @@ export const __testables = {
   titleAsLink,
   taskDueForEvent,
   layoutLanes,
+  repairDotlessI,
+  hasTaskMarker,
   isPostponement,
   prunePostponeCounts,
   intentionIsCurrent,

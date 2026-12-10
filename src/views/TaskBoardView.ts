@@ -8,7 +8,7 @@ import { getPriorityClass, getPriorityColor, getPriorityLabel } from "../priorit
 import { normalizeTaskProject, projectDisplayName, uniqueRealProjects } from "../projects";
 import { buildReviewSteps, findWaitingSector, pruneReviewSession, reviewSectorNeighbors, reviewTypeLabel } from "../review";
 import { applyBelkiFontSettings, applyBelkiThemeSettings, normalizeOverdueRange, overdueRangeLabel } from "../settings";
-import { E_ID, INBOX_SECTOR, SECTOR_SET, isTaskLine, parseTaskLine } from "../tasksFormat";
+import { E_ID, INBOX_SECTOR, SECTOR_SET, hasTaskMarker, isTaskLine, parseTaskLine } from "../tasksFormat";
 import { OVERDUE_RANGES } from "../types";
 import type { BelkiSettings, CalendarFeed, Task, TimeBlock } from "../types";
 import { TaskStore } from "../taskStore";
@@ -2035,7 +2035,7 @@ export class TaskBoardView extends ItemView {
       line = lines.findIndex((l) => l.includes(needle));
       // A line without 🆔 yet (typed or pasted into the file): find it by its title.
       // Compare the parsed title exactly, so "Call mom" doesn't land on "Call mom about the trip".
-      if (line < 0 && task.title) line = lines.findIndex((l) => isTaskLine(l) && parseTaskLine(l, "", 0)?.task.title === task.title);
+      if (line < 0 && task.title) line = lines.findIndex((l) => isTaskLine(l) && hasTaskMarker(l) && parseTaskLine(l, "", 0)?.task.title === task.title);
     } catch {
       // best-effort: placing the cursor on the task line is optional
     }

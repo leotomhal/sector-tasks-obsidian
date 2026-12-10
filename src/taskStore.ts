@@ -1,7 +1,7 @@
 import { App, Notice, TFile, TFolder, normalizePath } from "obsidian";
 import type { BelkiSettings, FileBlock, Task } from "./types";
 import { daysBetweenIso, formatDueDateChip, isIsoDate, shiftIsoDate, todayIso } from "./dateUtils";
-import { dedupeLabels } from "./labels";
+import { dedupeLabels, repairDotlessI } from "./labels";
 import { openTaskEditor } from "./views/TaskEditModal";
 import { normalizeTaskProject } from "./projects";
 import { isRepeatEnded, nextOccurrence } from "./repeatUtils";
@@ -160,6 +160,8 @@ export class TaskStore {
       this.tasks = [];
       this.fileModel = { blocks: [] };
       this.lastKnownDiskContent = null;
+      // The read was attempted; a later save reports the path problem instead of "still loading".
+      this.loaded = true;
       this.notify();
       return;
     }
@@ -399,6 +401,7 @@ export class TaskStore {
     const fromDate = task.repeat.mode === "completedDate" && today > due ? today : due;
     let nextDue = nextOccurrence(task.repeat, fromDate);
     for (let guard = 0; (nextDue <= today || nextDue <= due) && guard < 1000; guard++) nextDue = nextOccurrence(task.repeat, nextDue);
+    if (nextDue <= today) nextDue = nextOccurrence(task.repeat, today);
     if (isRepeatEnded(task.repeat, (task.completedOccurrences || []).length, nextDue)) {
       new Notice("There's no later occurrence to skip to.");
       return;
@@ -535,7 +538,7 @@ ${lines.join("\n")}
     if (changed) await this.save();
   }
   async normalizeLabels() {
-    this.tasks = this.tasks.map((task) => ({ ...task, labels: dedupeLabels(task.labels) }));
+    this.tasks = this.tasks.map((task) => ({ ...task, labels: dedupeLabels(task.labels.map(repairDotlessI)) }));
     await this.save();
   }
   // --- Removed-feature shims (kept for view compatibility) -----------------
