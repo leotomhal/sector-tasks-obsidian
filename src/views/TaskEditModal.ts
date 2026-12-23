@@ -3,7 +3,7 @@ import type { RepeatRule, SectorConfig, Task } from "../types";
 import { addDaysIso, isIsoDate, todayIso } from "../dateUtils";
 import { dedupeLabels, normalizeLabelName } from "../labels";
 import { getPriorityLabel } from "../priority";
-import { formFromRule, isCustomRule, ruleFromForm } from "../recurrenceForm";
+import { formFromRule, ruleFromForm } from "../recurrenceForm";
 import type { RecurrenceForm } from "../recurrenceForm";
 import { serializeTasksRecurrence } from "../tasksFormat";
 
@@ -15,6 +15,8 @@ export interface TaskEdit {
   priority: string;
   labels: string[];
   repeat?: RepeatRule;
+  /** An unreadable 🔁 rule, kept unless the repeat settings were changed. */
+  repeatRaw?: string;
   start?: string;
   milestone?: boolean;
   /** Planning only: "month" or "quarter" when there's no exact day. */
@@ -26,9 +28,8 @@ export interface TaskEditorOptions {
   task?: Task;
   /** Sector preselected for a new task ("" = Inbox). */
   sector?: string;
-  /** Prefilled title and due date for a new task (e.g. from a calendar event). */
-  initialTitle?: string;
-  initialDue?: string;
+  /** Prefilled values for a new task (from a calendar event, or a save that didn't go through). */
+  draft?: Partial<Task>;
   /** Edit a year-plan entry: title, date, until, milestone. */
   planning?: boolean;
   sectors: SectorConfig[];
@@ -86,7 +87,7 @@ export class TaskEditModal extends Modal {
 
     const titleField = field("Title");
     const title = titleField.wrap.createEl("input", { attr: { id: titleField.id, type: "text", autocomplete: "off" } });
-    title.value = task?.title || options.initialTitle || "";
+    title.value = (task || options.draft)?.title || "";
     const error = form.createDiv({ cls: "belki-editor-error" });
     error.hide();
 
@@ -126,7 +127,7 @@ export class TaskEditModal extends Modal {
 
   renderTaskFields(form: HTMLFormElement, field: (label: string, cls?: string) => { wrap: HTMLElement; id: string }, title: HTMLInputElement): () => TaskEdit | string {
     const { options } = this;
-    const task = options.task;
+    const task: Partial<Task> | undefined = options.task || options.draft;
     const row = form.createDiv({ cls: "belki-editor-row" });
     const inRow = (label: string) => {
       const id = `belki-editor-${++fieldCounter}`;
@@ -139,7 +140,7 @@ export class TaskEditModal extends Modal {
     const sector = sectorField.wrap.createEl("select", { cls: "dropdown", attr: { id: sectorField.id } });
     sector.createEl("option", { text: "Inbox", value: "" });
     for (const s of options.sectors) sector.createEl("option", { text: s.label, value: s.tag });
-    const currentSector = task ? task.project || "" : options.sector || "";
+    const currentSector = options.task ? options.task.project || "" : options.sector || "";
     if (currentSector && !options.sectors.some((s) => s.tag.toLowerCase() === currentSector.toLowerCase())) {
       sector.createEl("option", { text: `#${currentSector}`, value: currentSector });
     }
@@ -154,7 +155,7 @@ export class TaskEditModal extends Modal {
     const dueField = field("Due date");
     const dueRow = dueField.wrap.createDiv({ cls: "belki-editor-inline" });
     const due = dueRow.createEl("input", { attr: { id: dueField.id, type: "date" } });
-    due.value = task?.due || options.initialDue || "";
+    due.value = task?.due || "";
     for (const [label, value] of [["Today", todayIso()], ["Tomorrow", addDaysIso(1)], ["Next week", addDaysIso(7)], ["None", ""]]) {
       const quick = dueRow.createEl("button", { cls: "belki-editor-chip", text: label, attr: { type: "button" } });
       quick.addEventListener("click", () => {
@@ -169,12 +170,21 @@ export class TaskEditModal extends Modal {
     const chips = labelsField.wrap.createDiv({ cls: "belki-editor-labels" });
     const labelInput = labelsField.wrap.createEl("input", { attr: { id: labelsField.id, type: "text", placeholder: "Type a label, then press enter", autocomplete: "off" } });
     const suggestions = labelsField.wrap.createDiv({ cls: "belki-editor-suggestions" });
-    const addLabel = (raw: string) => {
+    const labelError = labelsField.wrap.createDiv({ cls: "belki-editor-error" });
+    labelError.hide();
+    /** Letters and digits of any script, like the tags in the file. False when the label can't be used. */
+    const addLabel = (raw: string): boolean => {
       const name = normalizeLabelName(raw);
-      if (!name || !/^[A-Za-z0-9_\-/À-ɏ]+$/.test(name)) return;
+      const valid = /^[\p{L}\p{N}_\-/]+$/u.test(name);
+      labelError.toggle(!valid);
+      if (!valid) {
+        labelError.setText("A label can contain letters, numbers, - _ and /.");
+        return false;
+      }
       labels = dedupeLabels([...labels, name]);
       labelInput.value = "";
       renderLabels();
+      return true;
     };
     const renderLabels = () => {
       chips.empty();
@@ -215,7 +225,6 @@ export class TaskEditModal extends Modal {
     const original = task?.repeat;
     let touched = false;
     const recurrence: RecurrenceForm = formFromRule(original, task?.due);
-    if (isCustomRule(original)) recurrence.frequency = "yearly";
     const repeatField = field("Repeat");
     const repeatRow = repeatField.wrap.createDiv({ cls: "belki-editor-inline" });
     const frequency = repeatRow.createEl("select", { cls: "dropdown", attr: { id: repeatField.id } });
@@ -278,8 +287,9 @@ export class TaskEditModal extends Modal {
     const currentRule = () => (touched ? ruleFromForm(recurrence) : original);
     const renderNote = () => {
       const rule = currentRule();
-      note.setText(rule ? `Written as: \u{1F501} ${serializeTasksRecurrence(rule)}` : "");
-      note.toggle(Boolean(rule));
+      const kept = !touched && !rule ? task?.repeatRaw : "";
+      note.setText(rule ? `Written as: \u{1F501} ${serializeTasksRecurrence(rule)}` : kept ? `\u{1F501} ${kept} isn't a supported rule. It stays in the file, but the task won't repeat.` : "");
+      note.toggle(Boolean(rule || kept));
     };
     frequency.addEventListener("change", () => {
       recurrence.frequency = frequency.value;
@@ -292,14 +302,15 @@ export class TaskEditModal extends Modal {
       const text = title.value.replace(/\s+/g, " ").trim();
       if (!text) return "Enter a title.";
       if (due.value && !isIsoDate(due.value)) return "The due date isn't a valid date.";
-      if (labelInput.value.trim()) addLabel(labelInput.value);
+      if (labelInput.value.trim() && !addLabel(labelInput.value)) return "Check the label.";
       return {
         title: text,
         project: sector.value || void 0,
         due: due.value || void 0,
         priority: priority.value,
         labels,
-        repeat: currentRule()
+        repeat: currentRule(),
+        repeatRaw: touched ? void 0 : task?.repeatRaw
       };
     };
   }

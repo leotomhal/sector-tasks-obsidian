@@ -11,7 +11,7 @@ import { reconcileWaitingSince } from "./waiting";
 import { reconcileSectorSince, stuckWeeks } from "./stale";
 import { eventsOnDay, parseIcs } from "./calendar";
 import { CalendarService } from "./calendarService";
-import { entriesForYear, isMissedMilestone, upcomingEntries } from "./planning";
+import { firstDayInYear, entriesForYear, isMissedMilestone, upcomingEntries } from "./planning";
 import { formFromRule, ruleFromForm } from "./recurrenceForm";
 import { buildReviewSummary, snapshotForReview } from "./reviewSummary";
 import { BelkiSettingTab, DEFAULT_SETTINGS, normalizeAutoDeleteDays, normalizeDataFolderPath, normalizeFontOption, normalizeIcons, normalizeLabelColorMap, normalizeLabelRegistry, normalizeOverdueRange, normalizeReviewNotesFolder, normalizeOptionalPath, normalizeRowLayout, normalizeSortMode, normalizeStartView, normalizeThemeColors, normalizeVisualStyle, normalizeThemePreset, normalizeWaitingHighlightDays, normalizeWaitingSince, normalizeSectorSince, normalizeStuckWeeks, normalizePostponeAsk, normalizePostponeCounts, normalizeWeeklyIntention, normalizeCalendars, normalizeHour, normalizeTimeBlocks } from "./settings";
@@ -44,6 +44,13 @@ export default class BelkiPlugin extends Plugin {
     // Registered before any view subscribes, so views render with the updated record.
     this.store.subscribe(() => this.syncWaitingSince());
     this.store.onPostpone = (tasks) => this.recordPostponements(tasks);
+    this.store.onRepeatDone = (day, delta) => {
+      const oldest = addDaysIso(-60);
+      const done = Object.fromEntries(Object.entries(this.settings.repeatDone).filter(([d]) => d >= oldest));
+      done[day] = Math.max(0, (done[day] || 0) + delta);
+      this.settings.repeatDone = done;
+      void this.saveSettings();
+    };
     this.registerView(
       VIEW_TYPE_BELKI,
       (leaf) => new TaskBoardView(leaf, this.store, this.settings, () => this.saveSettings(), this.calendar)
@@ -76,8 +83,18 @@ export default class BelkiPlugin extends Plugin {
       // Calendars: show the cached events right away, then fetch fresh ones.
       void this.calendar.loadCache().then(() => this.calendar.refresh());
     });
-    // Check once a minute whether a calendar refresh is due.
+    // Once a minute: redraw after midnight, move the timeline's "now" line, and
+    // check whether a calendar refresh is due.
+    let day = todayIso();
     this.registerInterval(window.setInterval(() => {
+      if (todayIso() !== day) {
+        day = todayIso();
+        this.refreshBelkiViews();
+      } else {
+        for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_BELKI)) {
+          if (leaf.view instanceof TaskBoardView) leaf.view.updateNowLine();
+        }
+      }
       if (this.calendar.refreshDue(this.settings.calendarRefreshMinutes)) void this.calendar.refresh();
     }, 60000));
     this.addCommand({
@@ -198,7 +215,10 @@ export default class BelkiPlugin extends Plugin {
     );
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
-        if (this.store.isTaskStorageFile(oldPath) || this.store.isTaskStorageFile(file.path)) {
+        if (this.store.isTaskStorageFile(oldPath)) {
+          // Follow the file, so moving it doesn't empty the board.
+          void this.followTasksFile(file.path);
+        } else if (this.store.isTaskStorageFile(file.path)) {
           this.scheduleReload();
         }
       })
@@ -312,6 +332,7 @@ export default class BelkiPlugin extends Plugin {
       waitingSince: normalizeWaitingSince(saved == null ? void 0 : saved.waitingSince),
       waitingHighlightDays: normalizeWaitingHighlightDays(saved == null ? void 0 : saved.waitingHighlightDays),
       sectorSince: normalizeSectorSince(saved == null ? void 0 : saved.sectorSince),
+      repeatDone: normalizePostponeCounts(saved == null ? void 0 : saved.repeatDone),
       postponeAsk: normalizePostponeAsk(saved == null ? void 0 : saved.postponeAsk),
       postponeCounts: normalizePostponeCounts(saved == null ? void 0 : saved.postponeCounts),
       weeklyIntentionEnabled: (saved == null ? void 0 : saved.weeklyIntentionEnabled) !== false,
@@ -413,6 +434,20 @@ export default class BelkiPlugin extends Plugin {
       console.error(error);
     }
   }
+  /** The tasks file was moved or renamed in Obsidian: use the new path, and take its archive note along. */
+  async followTasksFile(newPath: string) {
+    const oldArchive = this.store.archiveFilePath;
+    this.settings.tasksFilePath = newPath;
+    await this.saveSettings();
+    this.scheduleReload();
+    // Moving a whole folder moves the archive by itself; wait for that first.
+    window.setTimeout(() => {
+      const archive = this.app.vault.getFileByPath(oldArchive);
+      const target = this.store.archiveFilePath;
+      if (!archive || this.store.filePath !== newPath || this.app.vault.getAbstractFileByPath(target)) return;
+      void this.app.fileManager.renameFile(archive, target).catch((error) => console.warn("[belki] Could not move the archive note.", error));
+    }, 1000);
+  }
   async pruneCompletedTasks(manual = false) {
     const days = this.settings.autoDeleteCompletedAfterDays;
     if (!Number.isInteger(days) || days <= 0) {
@@ -437,7 +472,8 @@ export default class BelkiPlugin extends Plugin {
       new Notice("Could not write the archive file, so completed tasks were kept.");
       return;
     }
-    await this.store.deleteManyTasks(tasks.map((t) => t.id));
+    // Not removed (the notice says why): the next start tries again.
+    if (!(await this.store.deleteManyTasks(tasks.map((t) => t.id)))) return;
     this.refreshBelkiViews();
     new Notice(`Archived and removed ${tasks.length} completed task${tasks.length === 1 ? "" : "s"} older than ${days} days.`);
   }
@@ -556,6 +592,7 @@ export const __testables = {
   taskDueForEvent,
   layoutLanes,
   planAbsence,
+  firstDayInYear,
   repairDotlessI,
   hasTaskMarker,
   isPostponement,

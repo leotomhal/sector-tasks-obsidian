@@ -47,6 +47,9 @@ export function linkedNoteNames(title: string): string[] {
  */
 export function titleAsLink(title: string, noteName: string): string {
   const trimmed = (title || "").trim();
+  if (linkedNoteNames(trimmed).includes(noteName)) return trimmed;
+  // A title that already has a link keeps it; the note's link goes behind it.
+  if (/\[\[[^\]]+\]\]|\]\(|https?:\/\/|\bwww\./.test(trimmed)) return `${trimmed} [[${noteName}]]`;
   if (trimmed === noteName || /[[\]|]/.test(trimmed)) return `[[${noteName}]]`;
   return `[[${noteName}|${trimmed}]]`;
 }

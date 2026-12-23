@@ -49,6 +49,7 @@ export const DEFAULT_SETTINGS: BelkiSettings = {
   waitingSince: {},
   waitingHighlightDays: 7,
   sectorSince: {},
+  repeatDone: {},
   postponeAsk: 3,
   postponeCounts: {},
   weeklyIntentionEnabled: true,
@@ -941,7 +942,8 @@ export class BelkiSettingTab extends PluginSettingTab {
     }
     const newLabel = (rawLabel || "").trim() || newTag;
     const oldTag = current.tag;
-    const tagChanged = oldTag.toLowerCase() !== lower;
+    // Case counts too: the file's tags and the saved colors use the exact spelling.
+    const tagChanged = oldTag !== newTag;
     if (tagChanged) {
       const affected = this.plugin.store.countTasksInSector(oldTag);
       if (affected > 0) {
@@ -968,7 +970,24 @@ export class BelkiSettingTab extends PluginSettingTab {
     };
     applySectorSettings(sectors);
     if (tagChanged) {
-      await this.plugin.store.renameProject(oldTag, newTag);
+      // The tasks stay in the same sector, so how long they've been there does too.
+      const { waitingSince, sectorSince } = this.plugin.settings;
+      this.plugin.settings.sectorSince = Object.fromEntries(Object.entries(sectorSince).map(([id, stay]) =>
+        [id, stay.sector.toLowerCase() === oldTag.toLowerCase() ? { ...stay, sector: newTag } : stay]));
+      if (this.plugin.store.countTasksInSector(oldTag) > 0 && !(await this.plugin.store.renameProject(oldTag, newTag))) {
+        // The tasks still carry the old tag, so the sector keeps it as well.
+        sectors[index] = current;
+        applySectorSettings(sectors);
+        await this.plugin.reloadTasks();
+        // Reading the file under the new tag dropped these.
+        this.plugin.settings.waitingSince = waitingSince;
+        this.plugin.settings.sectorSince = sectorSince;
+        await this.plugin.saveSettings();
+        this.plugin.refreshBelkiViews();
+        new Notice("The sector was not renamed. Please try again.");
+        this.rerender();
+        return;
+      }
       const colorOverride = this.plugin.settings.projectColors[oldTag];
       if (colorOverride) {
         this.plugin.settings.projectColors[newTag] = colorOverride;
@@ -1249,17 +1268,26 @@ export class BelkiSettingTab extends PluginSettingTab {
   display() {
     this.renderLegacyTab();
   }
+  commitTasksPath?: () => void;
+  hide() {
+    this.commitTasksPath?.();
+    this.commitTasksPath = void 0;
+    super.hide();
+  }
   renderLegacyTab() {
     const { containerEl } = this;
     containerEl.empty();
     applyBelkiFontSettings(containerEl, this.plugin.settings);
     new Setting(containerEl).setName("Tasks file").setDesc("Path to the file with your tasks. The plugin manages every line tagged #task in it.").addText((text) => {
-      text.setPlaceholder("Tasks.md").setValue(this.plugin.settings.tasksFilePath).onChange(async (value) => {
-        this.plugin.settings.tasksFilePath = value.trim() || DEFAULT_SETTINGS.tasksFilePath;
-        await this.plugin.saveSettings();
-        await this.plugin.reloadTasks();
-        updatePathWarning();
-      });
+      text.setPlaceholder("Tasks.md").setValue(this.plugin.settings.tasksFilePath);
+      // Applied when the field is left or the settings close, not on every keystroke.
+      this.commitTasksPath = () => {
+        const path = text.getValue().trim() || DEFAULT_SETTINGS.tasksFilePath;
+        if (path === this.plugin.settings.tasksFilePath) return;
+        this.plugin.settings.tasksFilePath = path;
+        void this.plugin.saveSettings().then(() => this.plugin.reloadTasks()).then(updatePathWarning);
+      };
+      text.inputEl.addEventListener("change", () => this.commitTasksPath?.());
     });
     const pathWarning = containerEl.createDiv({ cls: "belki-path-warning" });
     const updatePathWarning = () => {

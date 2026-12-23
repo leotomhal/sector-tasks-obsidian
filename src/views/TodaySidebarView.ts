@@ -60,7 +60,7 @@ export function showSelectionContextMenu(store: TaskStore, tasks: Task[], event:
   menu.addItem((item) => item.setTitle("No priority").onClick(() => same({ priority: "none" })));
   menu.addSeparator();
   menu.addItem((item) => item.setTitle("Move to sector\u2026").setIcon("folder-input").onClick(() => {
-    new SectorPickModal(store.app, store.settings.sectors, void 0, (tag) => same({ project: tag })).open();
+    new SectorPickModal(store.app, store.settings.sectors, null, (tag) => same({ project: tag })).open();
   }));
   menu.addItem((item) => {
     item.setTitle(`Delete ${tasks.length} tasks\u2026`).setIcon("trash-2").setWarning(true).onClick(() => {

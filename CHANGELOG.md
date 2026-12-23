@@ -3,6 +3,36 @@
 All notable changes to Sector Tasks are documented here. Versions follow the
 `manifest.json` version; dates are release dates.
 
+## 1.9.1
+
+### Fixed: your tasks file
+- **Copied lines.** If you copied a task line together with its `🆔` and changed the copy, the next save wrote one task over the other. The copy now gets its own `🆔`.
+- **Nested tasks** stay nested. Saving used to move every indented task to the top level. When you delete a task, what's nested under it moves up one level; Undo restores the file exactly.
+- **Links to a task line** (`^abc123` at the end) keep working after a save.
+- **Repeat rules Sector Tasks can't read**, such as `🔁 daily`, stay in the file. They used to be deleted. The editor tells you when a rule isn't supported.
+- **Moving or renaming the tasks file** in Obsidian no longer empties the board. The path in the settings follows the file, and the archive note moves along.
+- **No stray files** while you type a new tasks file path in the settings.
+- **When sync changes the file at the same moment**, nothing is reported as done that wasn't saved: Undo can be tried again, the editor reopens with your text, a sector rename is taken back, and finished tasks aren't archived twice.
+- **Create note** keeps links that are already in the task's title.
+
+### Fixed: repeating tasks
+- `every week on Monday, Wednesday`, `every month on the 2nd Tuesday`, `on the last Friday` and `on the 1st and 15th` now move to the right date.
+- Repeating tasks you check off count in **Done today** and **Done this week**.
+
+### Fixed: calendars
+- Events show on the right day when the calendar's time zone differs from yours.
+- Daily events that started years ago no longer disappear, and one broken event no longer stops the whole calendar.
+
+### Fixed: elsewhere
+- A sector tag in different case (`#Waiting`) lands in its sector.
+- An open board switches to the new day after midnight, and the timeline's "now" line moves.
+- Entries that span New Year show in January of the new year's plan. The year plan's add form keeps what you typed when the board refreshes.
+- "Move to sector…" for several tasks offers the Inbox.
+- Clicking a web link in a task no longer opens the editor as well. `Ctrl`/`Cmd` shortcuts no longer trigger review actions.
+- `Termin Freitag morgen` is due Friday, not tomorrow.
+- Labels in any script can be added in the editor.
+- Renaming a sector keeps how long its tasks have been there.
+
 ## 1.9.0
 
 ### New

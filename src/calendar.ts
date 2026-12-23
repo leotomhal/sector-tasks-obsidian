@@ -28,6 +28,32 @@ export interface DayPiece {
 
 /** Safety cap so a never-ending rule ("every day") can't loop forever. */
 const MAX_OCCURRENCES_PER_EVENT = 1500;
+/** Occurrences before the wanted range are only stepped over; a separate, higher cap. */
+const MAX_SKIPPED_PER_EVENT = 100000;
+
+/** The local day of a timed value (its own zone, often UTC, can be on another day). */
+function localDay(ms: number): string {
+  return toIsoDate(new Date(ms));
+}
+
+/** Parses the feed; if one event makes that fail, drops only the events that can't be read. */
+function parseFeed(ics: string): ICAL.Component {
+  const read = (text: string) => new ICAL.Component(ICAL.parse(text) as unknown[]);
+  try {
+    return read(ics);
+  } catch (error) {
+    const good = ics.replace(/^BEGIN:VEVENT[\s\S]*?^END:VEVENT[ \t]*\r?\n?/gm, (block) => {
+      try {
+        read(`BEGIN:VCALENDAR\r\n${block.trimEnd()}\r\nEND:VCALENDAR`);
+        return block;
+      } catch {
+        return "";
+      }
+    });
+    if (good === ics) throw error;
+    return read(good);
+  }
+}
 
 function dayOf(time: ICAL.Time): string {
   return `${time.year}-${String(time.month).padStart(2, "0")}-${String(time.day).padStart(2, "0")}`;
@@ -52,7 +78,7 @@ function text(component: ICAL.Component, name: string): string | undefined {
  * cancelled events skipped, times converted to the local time zone.
  */
 export function parseIcs(ics: string, feedId: string, fromDay: string, toDay: string): CalEvent[] {
-  const root = new ICAL.Component(ICAL.parse(ics) as unknown[]);
+  const root = parseFeed(ics);
   for (const tz of root.getAllSubcomponents("vtimezone")) {
     try {
       ICAL.TimezoneService.register(tz);
@@ -78,10 +104,12 @@ export function parseIcs(ics: string, feedId: string, fromDay: string, toDay: st
   const add = (item: ICAL.Event, start: ICAL.Time, end: ICAL.Time) => {
     if ((text(item.component, "status") || "").toUpperCase() === "CANCELLED") return;
     const allDay = start.isDate;
-    const startDay = dayOf(start);
-    // DTEND is exclusive; an all-day event on the 5th ends on the 6th.
-    let endDay = allDay ? shiftDay(dayOf(end), -1) : dayOf(end);
-    if (!allDay && end.hour === 0 && end.minute === 0 && end.second === 0 && endDay > startDay) endDay = shiftDay(endDay, -1);
+    const startMs = allDay ? void 0 : start.toJSDate().getTime();
+    const endMs = allDay ? void 0 : end.toJSDate().getTime();
+    const startDay = startMs === void 0 ? dayOf(start) : localDay(startMs);
+    // The end is exclusive: an all-day event on the 5th ends on the 6th, and a
+    // timed one until midnight doesn't touch the next day.
+    let endDay = endMs === void 0 ? shiftDay(dayOf(end), -1) : localDay(Math.max(endMs - 1, startMs ?? 0));
     if (endDay < startDay) endDay = startDay;
     if (endDay < fromDay || startDay > toDay) return;
     out.push({
@@ -91,26 +119,46 @@ export function parseIcs(ics: string, feedId: string, fromDay: string, toDay: st
       allDay,
       startDay,
       endDay,
-      startMs: allDay ? void 0 : start.toJSDate().getTime(),
-      endMs: allDay ? void 0 : end.toJSDate().getTime(),
+      startMs,
+      endMs,
       location: item.location?.trim() || void 0,
       description: item.description?.trim() || void 0
     });
   };
 
-  const until = ICAL.Time.fromDateString(shiftDay(toDay, 1));
-  for (const event of masters.values()) {
-    if (!event.startDate) continue;
+  // Two days of slack on both sides: feed times and local days can differ.
+  const until = ICAL.Time.fromDateString(shiftDay(toDay, 2));
+  const expand = (event: ICAL.Event) => {
+    if (!event.startDate) return;
     if (!event.isRecurring()) {
       add(event, event.startDate, event.endDate || event.startDate);
-      continue;
+      return;
     }
+    const lengthDays = Math.ceil(Math.max(0, event.duration?.toSeconds() || 0) / 86400);
+    const skipBefore = shiftDay(fromDay, -(lengthDays + 2));
+    const moved = event.exceptions as unknown as Record<string, unknown>;
     const iterator = event.iterator();
     let count = 0;
-    for (let next = iterator.next(); next && count < MAX_OCCURRENCES_PER_EVENT; next = iterator.next(), count++) {
+    let skipped = 0;
+    for (let next = iterator.next(); next && count < MAX_OCCURRENCES_PER_EVENT && skipped < MAX_SKIPPED_PER_EVENT; next = iterator.next()) {
       if (next.compare(until) >= 0) break;
+      // Too early to matter, unless this occurrence was moved.
+      // Its id can be written in the series' zone or in UTC.
+      if (dayOf(next) < skipBefore && !moved[next.toString()] && !moved[next.convertToZone(ICAL.Timezone.utcTimezone).toString()]) {
+        skipped++;
+        continue;
+      }
+      count++;
       const details = event.getOccurrenceDetails(next);
       add(details.item, details.startDate, details.endDate);
+    }
+  };
+  for (const event of masters.values()) {
+    try {
+      expand(event);
+    } catch (error) {
+      // One broken event must not take the whole calendar down.
+      console.warn("[belki] Skipped a calendar event that can't be read.", error);
     }
   }
   return out.sort((a, b) => a.startDay.localeCompare(b.startDay) || (a.startMs ?? 0) - (b.startMs ?? 0) || a.title.localeCompare(b.title));

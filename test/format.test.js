@@ -21,6 +21,8 @@ const obsidianStub = new Proxy(
   }
 );
 
+obsidianStub.Notice = class { hide() {} };
+global.createFragment ??= () => ({});
 const originalLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (request === "obsidian") return obsidianStub;
@@ -57,6 +59,7 @@ const {
   taskDueForEvent,
   layoutLanes,
   planAbsence,
+  firstDayInYear,
   repairDotlessI,
   hasTaskMarker,
   isPostponement,
@@ -853,4 +856,166 @@ test("planAbsence moves repeating tasks past the absence and lists one-offs", ()
   assert.equal(plan.patches.has("l"), false);
   assert.equal(planAbsence([once], "2026-12-20", "2027-01-03", true).patches.get("o").due, "2027-01-04");
   assert.equal(planAbsence([once], "2027-01-03", "2026-12-20", true).patches.size, 0);
+});
+
+// A store on an in-memory file; `disk.text` is what the vault holds.
+async function storeOn(text) {
+  const file = text === null ? null : Object.assign(new obsidianStub.TFile(), { path: "Tasks.md" });
+  const disk = { text, file, archive: null };
+  const vault = {
+    getAbstractFileByPath: (p) => (p === "Tasks.md" ? disk.file : p.includes("(archive)") ? disk.archive : null),
+    getFileByPath: () => null,
+    create: async (p, content) => {
+      const created = Object.assign(new obsidianStub.TFile(), { path: p, text: content });
+      if (p === "Tasks.md") { disk.file = created; disk.text = content; } else disk.archive = created;
+      return created;
+    },
+    read: async (f) => (f === disk.file ? disk.text : f.text),
+    append: async (f, more) => { f.text += more; },
+    process: async (f, fn) => { disk.text = fn(disk.text); }
+  };
+  const store = new TaskStore({ vault }, { tasksFilePath: "Tasks.md", sectors: [], labelRegistry: [] });
+  await store.load();
+  return { store, disk };
+}
+
+test("saving keeps two lines that share an id apart", async () => {
+  const { store, disk } = await storeOn("- [ ] Buy milk #task 🆔 t1\n- [ ] Buy bread #task 🆔 t1");
+  await store.save();
+  const [first, second] = disk.text.split("\n");
+  assert.equal(first, "- [ ] Buy milk #task 🆔 t1");
+  assert.match(second, /^- \[ \] Buy bread #task 🆔 (?!t1$)\S+$/);
+  // Pasting a line that carries an existing id creates a new task.
+  assert.equal(await store.createTasksFromLines(["Buy eggs 🆔 t1"]), 1);
+  assert.match(disk.text, /Buy milk #task 🆔 t1/);
+  assert.match(disk.text, /Buy eggs/);
+});
+
+test("saving keeps nesting, block ids and repeat rules it can't read", async () => {
+  const text = "- [ ] Parent #task 🆔 a\n\t- [ ] Child #task 🆔 b ^abc123\n\t- note\n- [ ] Gym #task 🔁 daily 📅 2026-12-01 🆔 c";
+  const { store, disk } = await storeOn(text);
+  await store.save();
+  assert.equal(disk.text, text);
+  assert.equal(store.getTasks()[1].title, "Child");
+});
+
+test("reading doesn't create the tasks file; saving does, and never over content that arrived", async () => {
+  const { store, disk } = await storeOn(null);
+  assert.equal(disk.file, null);
+  assert.equal(await store.createTasksFromLines(["First"]), 1);
+  assert.match(disk.text, /First/);
+  const late = await storeOn(null);
+  late.disk.file = Object.assign(new obsidianStub.TFile(), { path: "Tasks.md" });
+  late.disk.text = "- [ ] Synced #task 🆔 s";
+  assert.equal(await late.store.createTasksFromLines(["New"]), 0);
+  assert.equal(late.disk.text, "- [ ] Synced #task 🆔 s");
+});
+
+test("a dropped save keeps undo, and isn't archived twice", async () => {
+  const { store, disk } = await storeOn("- [x] A #task ✅ 2026-01-01 🆔 a\n- [ ] B #task 🆔 b");
+  await store.deleteTasksWithUndo(["b"]);
+  disk.text += "\n- [ ] From sync #task 🆔 s";
+  assert.equal(await store.undoLastDeletion(), false);
+  assert.equal(await store.undoLastDeletion(), true);
+  assert.match(disk.text, /B #task/);
+  assert.match(disk.text, /From sync/);
+  const done = store.getTasks().filter((t) => t.completed);
+  disk.text += "\n";
+  await store.archiveCompletedTasks(done);
+  assert.equal(await store.deleteManyTasks(["a"]), false);
+  await store.archiveCompletedTasks(done);
+  assert.equal(disk.archive.text.match(/🆔 a/g).length, 1);
+});
+
+test("checking off a repeating task is recorded, and undo takes it back", async () => {
+  const { store } = await storeOn("- [ ] Mail #task 🔁 every day 📅 2026-12-01 🆔 a");
+  const log = [];
+  store.onRepeatDone = (day, delta) => log.push(delta);
+  await store.toggleComplete("a");
+  await store.undoLastCompletion();
+  assert.deepEqual(log, [1, -1]);
+  assert.equal(store.getTasks()[0].due, "2026-12-01");
+});
+
+test("recurrence: several weekdays, days of the month, and nth weekdays", () => {
+  const next = (rule, from) => nextOccurrence(parseTasksRecurrence(rule), from);
+  assert.equal(next("every week on Monday, Wednesday", "2026-12-21"), "2026-12-23");
+  assert.equal(next("every week on Monday, Wednesday", "2026-12-23"), "2026-12-28");
+  assert.equal(next("every 2 weeks on Monday, Wednesday", "2026-12-23"), "2027-01-04");
+  assert.equal(next("every month on the 2nd Tuesday", "2026-12-08"), "2027-01-12");
+  assert.equal(next("every month on the last Friday", "2026-12-25"), "2027-01-29");
+  assert.equal(next("every month on the 1st and 15th", "2026-12-01"), "2026-12-15");
+  assert.equal(next("every month on the 1st and 15th", "2026-12-15"), "2027-01-01");
+  assert.equal(next("every month on the 31st", "2027-01-31"), "2027-02-28");
+});
+
+test("a sector tag in other case is the configured sector", () => {
+  assert.equal(parseTaskLine("- [ ] X #task #Waiting", "x", 0).task.project, "waiting");
+});
+
+test("calendar: local days, long daily series, and one broken event", () => {
+  const wrap = (...lines) => ["BEGIN:VCALENDAR", "VERSION:2.0", ...lines, "END:VCALENDAR"].join("\r\n");
+  const zone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    const [event] = parseIcs(wrap("BEGIN:VEVENT", "UID:a", "SUMMARY:E", "DTSTART:20261224T010000Z", "DTEND:20261224T020000Z", "END:VEVENT"), "f", "2026-12-01", "2026-12-31");
+    assert.equal(event.startDay, "2026-12-23");
+    assert.equal(eventsOnDay([event], "2026-12-23")[0].startMin, 20 * 60);
+  } finally {
+    if (zone === void 0) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+  const daily = parseIcs(wrap("BEGIN:VEVENT", "UID:a", "SUMMARY:E", "DTSTART:20150103T090000Z", "DTEND:20150103T091000Z", "RRULE:FREQ=DAILY", "END:VEVENT"), "f", "2026-01-01", "2026-12-31");
+  assert.equal(daily.length, 365);
+  const mixed = parseIcs(wrap("BEGIN:VEVENT", "UID:bad", "SUMMARY:Bad", "DTSTART:20261201T090000Z", "RRULE:FREQ=WEEKLY;BYDAY=XX", "END:VEVENT", "BEGIN:VEVENT", "UID:ok", "SUMMARY:Good", "DTSTART:20261202T090000Z", "DTEND:20261202T100000Z", "END:VEVENT"), "f", "2026-12-01", "2026-12-31");
+  assert.deepEqual(mixed.map((e) => e.title), ["Good"]);
+});
+
+test("titles keep their links, 'Freitag morgen' is Friday, and New Year entries start in January", () => {
+  assert.equal(titleAsLink("Review [draft](https://x.org/d)", "Review draft"), "Review [draft](https://x.org/d) [[Review draft]]");
+  assert.deepEqual(extractDateWords("Termin Freitag morgen", "2026-12-23"), { title: "Termin", due: "2026-12-25", matched: "Freitag morgen" });
+  const entry = { id: "x", title: "Break", start: "2026-12-23", due: "2027-01-03", planning: true };
+  assert.equal(firstDayInYear(entry, 2027), "2027-01-01");
+  assert.equal(firstDayInYear(entry, 2026), "2026-12-23");
+});
+
+test("deleting a task moves what's nested under it up, and undo restores the file exactly", async () => {
+  const text = "- [ ] Other #task 🆔 o\n- [ ] Parent #task 🆔 p ^blk\n\t- [ ] Child #task 🆔 c\n\t\t- note\n- [ ] Last #task 🆔 l";
+  const { store, disk } = await storeOn(text);
+  await store.deleteTasksWithUndo(["p"]);
+  assert.equal(disk.text, "- [ ] Other #task 🆔 o\n- [ ] Child #task 🆔 c\n\t- note\n- [ ] Last #task 🆔 l");
+  assert.equal(await store.undoLastDeletion(), true);
+  assert.equal(disk.text, text);
+  await store.createTasksFromLines(["- [ ] Parent #task 🆔 p ^blk"]);
+  assert.equal(disk.text.match(/\^blk/g).length, 1);
+});
+
+test("a failed write doesn't leave the task in memory", async () => {
+  const { store, disk } = await storeOn(null);
+  store.app.vault.create = async () => { throw new Error("no"); };
+  const warn = console.warn;
+  console.warn = () => {};
+  assert.equal(await store.createTasksFromLines(["Call Anna"]), 0);
+  console.warn = warn;
+  assert.equal(disk.text, null);
+  assert.equal(store.getTasks().length, 0);
+});
+
+test("recurrence: ordinals as words, several, from the end, and unsupported ones", () => {
+  const next = (rule, from) => nextOccurrence(parseTasksRecurrence(rule), from);
+  assert.equal(next("every month on the last Friday", "2026-12-01"), "2026-12-25");
+  assert.equal(next("every month on the 1st and 3rd Monday", "2026-12-07"), "2026-12-21");
+  assert.equal(next("every month on the second Tuesday", "2026-12-08"), "2027-01-12");
+  assert.equal(next("every month on the 2nd last day", "2026-12-30"), "2027-01-30");
+  assert.equal(next("every 2 months on the 15th", "2026-12-15"), "2027-02-15");
+  assert.equal(parseTasksRecurrence("every month on the 1st Monday and Tuesday"), void 0);
+  assert.equal(titleAsLink("[[Project plan]]", "Project plan"), "[[Project plan]]");
+});
+
+test("calendar: an old occurrence moved into range shows, even with a UTC recurrence id", () => {
+  const events = parseIcs(["BEGIN:VCALENDAR", "VERSION:2.0",
+    "BEGIN:VTIMEZONE", "TZID:Europe/Berlin", "BEGIN:STANDARD", "DTSTART:19701025T030000", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100", "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "END:STANDARD", "BEGIN:DAYLIGHT", "DTSTART:19700329T020000", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0200", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "END:DAYLIGHT", "END:VTIMEZONE",
+    "BEGIN:VEVENT", "UID:w", "SUMMARY:Weekly", "DTSTART;TZID=Europe/Berlin:20261101T100000", "DTEND;TZID=Europe/Berlin:20261101T110000", "RRULE:FREQ=WEEKLY;COUNT=2", "END:VEVENT",
+    "BEGIN:VEVENT", "UID:w", "SUMMARY:Moved", "RECURRENCE-ID:20261101T090000Z", "DTSTART:20261210T090000Z", "DTEND:20261210T100000Z", "END:VEVENT", "END:VCALENDAR"].join("\r\n"), "f", "2026-12-01", "2026-12-31");
+  assert.deepEqual(events.map((e) => e.title), ["Moved"]);
 });

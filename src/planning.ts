@@ -35,11 +35,16 @@ export function isEntryOn(entry: Task, day: string): boolean {
 export function isMissedMilestone(entry: Task, today: string): boolean {
   return entry.milestone === true && !entry.completed && isPastEntry(entry, today);
 }
+/** The first day an entry covers within a year: 1 January for one that began the year before. */
+export function firstDayInYear(entry: Task, year: number): string {
+  const first = entryFirstDay(entry);
+  return first < `${year}-01-01` ? `${year}-01-01` : first;
+}
 /** Entries that touch the given year, sorted by first day then last day. */
 export function entriesForYear(entries: Task[], year: number): Task[] {
   const y = String(year);
   return entries
-    .filter((e) => isIsoDate(e.due) && (e.due.startsWith(y) || entryFirstDay(e).startsWith(y)))
+    .filter((e) => isIsoDate(e.due) && entryFirstDay(e) <= `${y}-12-31` && e.due >= `${y}-01-01`)
     .sort(compareEntries);
 }
 /**

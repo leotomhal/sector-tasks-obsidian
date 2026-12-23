@@ -1,6 +1,15 @@
 import type { RepeatRule } from "./types";
 import { toIsoDate } from "./dateUtils";
 
+/** The days of a month a rule lists ("1st and 15th", "2nd Tuesday"), sorted; ones past its end use the last. */
+function ruleDays(rule: RepeatRule, year: number, month: number): number[] {
+  const last = new Date(year, month + 1, 0).getDate();
+  if (!rule.nths) return (rule.daysOfMonth || []).map((d) => Math.max(1, d < 0 ? last + 1 + d : Math.min(d, last))).sort((a, b) => a - b);
+  const days: number[] = [];
+  for (let d = 1; d <= last; d++) if (new Date(year, month, d).getDay() === rule.weekday) days.push(d);
+  return rule.nths.map((n) => n < 0 ? days[Math.max(0, days.length + n)] : days[Math.min(n, days.length) - 1]).sort((a, b) => a - b);
+}
+
 export function nextOccurrence(rule: RepeatRule, fromDate: string): string {
   const [year, month, day] = fromDate.split("-").map(Number);
   const date = new Date(year, month - 1, day);
@@ -10,6 +19,14 @@ export function nextOccurrence(rule: RepeatRule, fromDate: string): string {
       date.setDate(date.getDate() + interval);
       break;
     case "weekly":
+      if (rule.weekdays?.length) {
+        // The next listed day; after the week's last one (weeks start Monday),
+        // skip the weeks between for "every 2 weeks on …".
+        const before = (date.getDay() + 6) % 7;
+        do date.setDate(date.getDate() + 1); while (!rule.weekdays.includes(date.getDay()));
+        if ((date.getDay() + 6) % 7 <= before) date.setDate(date.getDate() + 7 * (interval - 1));
+        break;
+      }
       if (rule.weekday === void 0) {
         date.setDate(date.getDate() + 7 * interval);
         break;
@@ -27,6 +44,18 @@ export function nextOccurrence(rule: RepeatRule, fromDate: string): string {
       }
       break;
     case "monthly": {
+      if (rule.nths?.length || rule.daysOfMonth?.length) {
+        // A listed day still ahead this month, else the first one `interval` months on.
+        const later = ruleDays(rule, date.getFullYear(), date.getMonth()).find((d) => d > date.getDate());
+        if (later) {
+          date.setDate(later);
+          break;
+        }
+        date.setDate(1);
+        date.setMonth(date.getMonth() + interval);
+        date.setDate(ruleDays(rule, date.getFullYear(), date.getMonth())[0]);
+        break;
+      }
       // "on the 31st" stays on the 31st (or the month's last day), instead of
       // drifting to the 28th after February.
       const targetDay = rule.dayOfMonth ?? date.getDate();
