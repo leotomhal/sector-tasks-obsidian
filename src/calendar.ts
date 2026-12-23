@@ -143,7 +143,8 @@ export function parseIcs(ics: string, feedId: string, fromDay: string, toDay: st
     for (let next = iterator.next(); next && count < MAX_OCCURRENCES_PER_EVENT && skipped < MAX_SKIPPED_PER_EVENT; next = iterator.next()) {
       if (next.compare(until) >= 0) break;
       // Too early to matter, unless this occurrence was moved.
-      if (dayOf(next) < skipBefore && !moved[next.toString()]) {
+      // Its id can be written in the series' zone or in UTC.
+      if (dayOf(next) < skipBefore && !moved[next.toString()] && !moved[next.convertToZone(ICAL.Timezone.utcTimezone).toString()]) {
         skipped++;
         continue;
       }

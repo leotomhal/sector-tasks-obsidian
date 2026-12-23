@@ -161,18 +161,24 @@ export function parseTasksRecurrence(raw: string): RepeatRule | undefined {
     return rule;
   }
   if (/\bmonth(s)?\b/.test(body)) {
-    // "on the 2nd Tuesday", "on the last Friday": a weekday, not a day number.
+    // The numbers in "on the 2nd Tuesday", "on the 1st and last Friday",
+    // "on the 2nd last day"; from the end counts as negative.
+    const words = ["first", "second", "third", "fourth", "fifth"];
+    const rest = intMatch ? body.slice(intMatch[0].length) : body;
+    const numbers = [...rest.matchAll(/\b(?:(\d{1,2})(?:st|nd|rd|th)?|(first|second|third|fourth|fifth))\b(\s+last\b)?|\blast\b/g)].map((m) => {
+      const n = m[1] ? parseInt(m[1], 10) : m[2] ? words.indexOf(m[2]) + 1 : 1;
+      return m[3] || m[0] === "last" ? -n : n;
+    });
     if (named.length) {
-      const ordinalMatch = body.match(/(\d+)(?:st|nd|rd|th)\s+(?:last\s+)?[a-z]+day/);
-      const n = ordinalMatch ? parseInt(ordinalMatch[1], 10) : 1;
-      return { frequency: "monthly", interval, mode, ends, weekday: named[0], nth: /\blast\b/.test(body) ? -n : n, raw: rawTrimmed };
+      // Several weekdays, or none of the month's in particular: not supported, so kept as written.
+      const valid = named.length === 1 && numbers.length > 0 && numbers.every((n) => n !== 0 && Math.abs(n) <= 5);
+      return valid ? { frequency: "monthly", interval, mode, ends, weekday: named[0], nths: numbers, raw: rawTrimmed } : void 0;
     }
-    const afterOn = body.split(/\bon\b/)[1] || "";
-    const days = [...afterOn.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\b/g)].map((m) => parseInt(m[1], 10)).filter((d) => d >= 1 && d <= 31);
-    // "on the last day": 31, which every month clamps to its own last day.
-    if (/\blast day\b/.test(body)) days.push(31);
-    const rule: RepeatRule = { frequency: "monthly", interval, mode, ends, dayOfMonth: days[0], raw: rawTrimmed };
-    if (days.length > 1) rule.daysOfMonth = days;
+    if (numbers.some((n) => n === 0 || Math.abs(n) > 31)) return void 0;
+    const rule: RepeatRule = { frequency: "monthly", interval, mode, ends, raw: rawTrimmed };
+    // "on the last day" is 31, which every month clamps to its own last day.
+    if (numbers.length === 1 && numbers[0] >= -1) rule.dayOfMonth = numbers[0] === -1 ? 31 : numbers[0];
+    else if (numbers.length) rule.daysOfMonth = numbers;
     return rule;
   }
   const yearMonth = Object.keys(MONTH_INDEX).find((m) => body.includes(m));

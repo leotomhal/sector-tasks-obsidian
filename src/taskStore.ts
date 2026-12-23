@@ -30,6 +30,8 @@ export class TaskStore {
   onPostpone?: (tasks: Task[]) => void;
   /** The tasks removed by the last delete (one, or a whole selection), for Undo. */
   lastDeletion: DeletedTaskSnapshot[] | null;
+  /** The file's text around that delete: Undo is exact while nothing else changed. */
+  deletionText: { before: string; after: string } | null = null;
   constructor(app: App, settings: BelkiSettings) {
     this.app = app;
     this.settings = settings;
@@ -206,6 +208,7 @@ export class TaskStore {
     const tasks: Task[] = [];
     let order = 0;
     const seenIds = new Set<string>();
+    const seenBlockIds = new Set<string>();
     this.idsNotInFile = new Set();
     for (const line of lines) {
       if (isTaskLine(line) && hasTaskMarker(line)) {
@@ -217,6 +220,9 @@ export class TaskStore {
           // saving would write one task over the other.
           if (seenIds.has(parsed.task.id)) parsed.task.id = freshId;
           seenIds.add(parsed.task.id);
+          // The same for a copied block id: links belong to the original.
+          if (parsed.task.blockId && seenBlockIds.has(parsed.task.blockId)) parsed.task.blockId = void 0;
+          if (parsed.task.blockId) seenBlockIds.add(parsed.task.blockId);
           if (parsed.task.id === freshId) this.idsNotInFile.add(freshId);
           parsed.task.sourcePath = this.filePath;
           tasks.push(parsed.task);
@@ -296,7 +302,8 @@ export class TaskStore {
       if (!parsed) continue;
       // Pasted with the 🆔 of a task that's still here: this one is a new task.
       const id = this.tasks.some((t) => t.id === parsed.task.id) ? createId() : parsed.task.id;
-      const task = { ...parsed.task, id, created: parsed.task.created || todayIso(), sourcePath: this.filePath };
+      const blockId = this.tasks.some((t) => t.blockId === parsed.task.blockId) ? void 0 : parsed.task.blockId;
+      const task = { ...parsed.task, id, blockId, created: parsed.task.created || todayIso(), sourcePath: this.filePath };
       this.tasks.push(task);
       this.insertTaskBlock(task);
       created.push(task);
@@ -398,7 +405,8 @@ export class TaskStore {
       await this.updateTask(id, { completed: false, completedDate: void 0 });
       return;
     }
-    this.lastCompletion = { id, title: task.title, patch: completionUndoPatch(task) };
+    const completion: TaskStore["lastCompletion"] = { id, title: task.title, patch: completionUndoPatch(task) };
+    this.lastCompletion = completion;
     if (task.repeat) {
       const today = todayIso();
       const fromDate = task.repeat.mode === "completedDate" ? today : task.due || today;
@@ -423,7 +431,7 @@ export class TaskStore {
         });
         if (!saved) return;
         // The line only moves on, so the completion is recorded in the plugin's data.
-        this.lastCompletion.repeatDay = today;
+        completion.repeatDay = today;
         this.onRepeatDone?.(today, 1);
         this.showUndoNotice(`Recurring task rescheduled to ${formatDueDateChip(nextDue)}.`, () => this.undoLastCompletion());
       }
@@ -505,7 +513,9 @@ export class TaskStore {
     const snapshots = ids
       .map((id) => snapshotDeletion(this.fileModel.blocks, this.tasks, id))
       .filter((s): s is DeletedTaskSnapshot => s !== null);
+    const before = this.fileText();
     if (!(await this.deleteManyTasks(ids)) || !snapshots.length) return;
+    this.deletionText = { before, after: this.lastKnownDiskContent ?? "" };
     this.lastDeletion = snapshots;
     const message = snapshots.length === 1 ? `Deleted "${snapshots[0].task.title}".` : `Deleted ${snapshots.length} tasks.`;
     this.showUndoNotice(message, () => this.undoLastDeletion());
@@ -519,9 +529,15 @@ export class TaskStore {
     }
     this.lastDeletion = null;
     if (!snapshots.length) return false;
-    const restored = restoreDeletedTasks(this.fileModel.blocks, this.tasks, snapshots);
-    this.fileModel.blocks = restored.blocks;
-    this.tasks = restored.tasks;
+    if (this.deletionText && this.lastKnownDiskContent === this.deletionText.after) {
+      const { blocks, tasks } = this.parseContent(this.deletionText.before);
+      this.fileModel = { blocks };
+      this.tasks = tasks;
+    } else {
+      const restored = restoreDeletedTasks(this.fileModel.blocks, this.tasks, snapshots);
+      this.fileModel.blocks = restored.blocks;
+      this.tasks = restored.tasks;
+    }
     if (!(await this.save())) {
       // Keep them, so Undo can be tried again on the reloaded file.
       this.lastDeletion = snapshots;
@@ -557,10 +573,34 @@ ${lines.join("\n")}
       return false;
     }
   }
+  /** Lines nested under a task that's being removed move up to its level, so they don't end up under another one. */
+  outdentChildren(removed: Set<string>) {
+    const byId = new Map(this.tasks.map((t) => [t.id, t]));
+    const blocks = this.fileModel.blocks;
+    const indentOf = (b: FileBlock) => b.type === "task" ? byId.get(b.taskId)?.indent || "" : (/^\s*/.exec(b.line || "") || [""])[0];
+    const isBlank = (b: FileBlock) => b.type === "raw" && !(b.line || "").trim();
+    blocks.forEach((block, i) => {
+      if (block.type !== "task" || !removed.has(block.taskId)) return;
+      const own = indentOf(block);
+      let child: string | null = null;
+      for (let j = i + 1; j < blocks.length; j++) {
+        const b = blocks[j];
+        if (isBlank(b)) continue;
+        const indent = indentOf(b);
+        if (indent.length <= own.length) break;
+        child ??= indent;
+        if (!indent.startsWith(child)) continue;
+        const task = b.type === "task" ? byId.get(b.taskId) : void 0;
+        if (task) task.indent = own + indent.slice(child.length);
+        else blocks[j] = { ...b, line: own + (b.line || "").slice(child.length) };
+      }
+    });
+  }
   /** Returns false when the tasks are still in the file. */
   async deleteManyTasks(ids: string[]): Promise<boolean> {
     const idSet = new Set(ids);
     if (!this.tasks.some((t) => idSet.has(t.id))) return false;
+    this.outdentChildren(idSet);
     this.tasks = this.tasks.filter((t) => !idSet.has(t.id)).map((t, index) => ({ ...t, order: index }));
     this.fileModel.blocks = this.fileModel.blocks.filter(
       (b) => b.type !== "task" || !idSet.has(b.taskId)
@@ -610,6 +650,20 @@ ${lines.join("\n")}
     return 0;
   }
   // --- Persistence ---------------------------------------------------------
+  /** The tasks file as the plugin would write it now. */
+  fileText(): string {
+    const tasksById = new Map(this.tasks.map((t) => [t.id, t]));
+    const out: string[] = [];
+    for (const block of this.fileModel.blocks) {
+      if (block.type === "raw") {
+        out.push(block.line || "");
+      } else {
+        const task = tasksById.get(block.taskId);
+        if (task) out.push(serializeTaskLine(task));
+      }
+    }
+    return out.join("\n");
+  }
   /** Writes the file. False when nothing was written (the notice says why). */
   async save(): Promise<boolean> {
     if (!this.loaded) {
@@ -622,19 +676,11 @@ ${lines.join("\n")}
     const file = await this.ensureFile(this.filePath);
     if (!file) {
       new Notice("Could not write the tasks file. Check its path in the settings.");
+      // Drop the change here too, or trying again would add it twice.
+      await this.load();
       return false;
     }
-    const tasksById = new Map(this.tasks.map((t) => [t.id, t]));
-    const out = [];
-    for (const block of this.fileModel.blocks) {
-      if (block.type === "raw") {
-        out.push(block.line);
-      } else {
-        const task = tasksById.get(block.taskId);
-        if (task) out.push(serializeTaskLine(task));
-      }
-    }
-    const content = out.join("\n");
+    const content = this.fileText();
     this.writing = true;
     let conflict = false;
     try {

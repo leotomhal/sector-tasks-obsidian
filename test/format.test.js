@@ -978,3 +978,44 @@ test("titles keep their links, 'Freitag morgen' is Friday, and New Year entries 
   assert.equal(firstDayInYear(entry, 2027), "2027-01-01");
   assert.equal(firstDayInYear(entry, 2026), "2026-12-23");
 });
+
+test("deleting a task moves what's nested under it up, and undo restores the file exactly", async () => {
+  const text = "- [ ] Other #task 🆔 o\n- [ ] Parent #task 🆔 p ^blk\n\t- [ ] Child #task 🆔 c\n\t\t- note\n- [ ] Last #task 🆔 l";
+  const { store, disk } = await storeOn(text);
+  await store.deleteTasksWithUndo(["p"]);
+  assert.equal(disk.text, "- [ ] Other #task 🆔 o\n- [ ] Child #task 🆔 c\n\t- note\n- [ ] Last #task 🆔 l");
+  assert.equal(await store.undoLastDeletion(), true);
+  assert.equal(disk.text, text);
+  await store.createTasksFromLines(["- [ ] Parent #task 🆔 p ^blk"]);
+  assert.equal(disk.text.match(/\^blk/g).length, 1);
+});
+
+test("a failed write doesn't leave the task in memory", async () => {
+  const { store, disk } = await storeOn(null);
+  store.app.vault.create = async () => { throw new Error("no"); };
+  const warn = console.warn;
+  console.warn = () => {};
+  assert.equal(await store.createTasksFromLines(["Call Anna"]), 0);
+  console.warn = warn;
+  assert.equal(disk.text, null);
+  assert.equal(store.getTasks().length, 0);
+});
+
+test("recurrence: ordinals as words, several, from the end, and unsupported ones", () => {
+  const next = (rule, from) => nextOccurrence(parseTasksRecurrence(rule), from);
+  assert.equal(next("every month on the last Friday", "2026-12-01"), "2026-12-25");
+  assert.equal(next("every month on the 1st and 3rd Monday", "2026-12-07"), "2026-12-21");
+  assert.equal(next("every month on the second Tuesday", "2026-12-08"), "2027-01-12");
+  assert.equal(next("every month on the 2nd last day", "2026-12-30"), "2027-01-30");
+  assert.equal(next("every 2 months on the 15th", "2026-12-15"), "2027-02-15");
+  assert.equal(parseTasksRecurrence("every month on the 1st Monday and Tuesday"), void 0);
+  assert.equal(titleAsLink("[[Project plan]]", "Project plan"), "[[Project plan]]");
+});
+
+test("calendar: an old occurrence moved into range shows, even with a UTC recurrence id", () => {
+  const events = parseIcs(["BEGIN:VCALENDAR", "VERSION:2.0",
+    "BEGIN:VTIMEZONE", "TZID:Europe/Berlin", "BEGIN:STANDARD", "DTSTART:19701025T030000", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100", "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "END:STANDARD", "BEGIN:DAYLIGHT", "DTSTART:19700329T020000", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0200", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "END:DAYLIGHT", "END:VTIMEZONE",
+    "BEGIN:VEVENT", "UID:w", "SUMMARY:Weekly", "DTSTART;TZID=Europe/Berlin:20261101T100000", "DTEND;TZID=Europe/Berlin:20261101T110000", "RRULE:FREQ=WEEKLY;COUNT=2", "END:VEVENT",
+    "BEGIN:VEVENT", "UID:w", "SUMMARY:Moved", "RECURRENCE-ID:20261101T090000Z", "DTSTART:20261210T090000Z", "DTEND:20261210T100000Z", "END:VEVENT", "END:VCALENDAR"].join("\r\n"), "f", "2026-12-01", "2026-12-31");
+  assert.deepEqual(events.map((e) => e.title), ["Moved"]);
+});

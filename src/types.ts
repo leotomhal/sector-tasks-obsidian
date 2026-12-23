@@ -40,10 +40,10 @@ export interface RepeatRule {
   month?: number;
   /** "every week on Monday, Wednesday": all the weekdays, when there is more than one. */
   weekdays?: number[];
-  /** "on the 1st and 15th": all the days of the month, when there is more than one. */
+  /** "on the 1st and 15th": days of the month; negative counts from the end ("2nd last day" = -2). */
   daysOfMonth?: number[];
-  /** Monthly on the nth `weekday` ("2nd Tuesday" = 2, "last Friday" = -1). */
-  nth?: number;
+  /** Monthly on the nth `weekday` ("2nd Tuesday" = [2], "1st and last Friday" = [1, -1]). */
+  nths?: number[];
   raw?: string;
 }
 
