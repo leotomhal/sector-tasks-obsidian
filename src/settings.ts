@@ -49,6 +49,7 @@ export const DEFAULT_SETTINGS: BelkiSettings = {
   waitingSince: {},
   waitingHighlightDays: 7,
   sectorSince: {},
+  repeatDone: {},
   postponeAsk: 3,
   postponeCounts: {},
   weeklyIntentionEnabled: true,
@@ -941,7 +942,8 @@ export class BelkiSettingTab extends PluginSettingTab {
     }
     const newLabel = (rawLabel || "").trim() || newTag;
     const oldTag = current.tag;
-    const tagChanged = oldTag.toLowerCase() !== lower;
+    // Case counts too: the file's tags and the saved colors use the exact spelling.
+    const tagChanged = oldTag !== newTag;
     if (tagChanged) {
       const affected = this.plugin.store.countTasksInSector(oldTag);
       if (affected > 0) {
@@ -968,7 +970,16 @@ export class BelkiSettingTab extends PluginSettingTab {
     };
     applySectorSettings(sectors);
     if (tagChanged) {
-      await this.plugin.store.renameProject(oldTag, newTag);
+      if (this.plugin.store.countTasksInSector(oldTag) > 0 && !(await this.plugin.store.renameProject(oldTag, newTag))) {
+        // The tasks still carry the old tag, so the sector keeps it as well.
+        sectors[index] = current;
+        applySectorSettings(sectors);
+        await this.plugin.reloadTasks();
+        this.plugin.refreshBelkiViews();
+        new Notice("The sector was not renamed. Please try again.");
+        this.rerender();
+        return;
+      }
       const colorOverride = this.plugin.settings.projectColors[oldTag];
       if (colorOverride) {
         this.plugin.settings.projectColors[newTag] = colorOverride;
@@ -1254,11 +1265,11 @@ export class BelkiSettingTab extends PluginSettingTab {
     containerEl.empty();
     applyBelkiFontSettings(containerEl, this.plugin.settings);
     new Setting(containerEl).setName("Tasks file").setDesc("Path to the file with your tasks. The plugin manages every line tagged #task in it.").addText((text) => {
-      text.setPlaceholder("Tasks.md").setValue(this.plugin.settings.tasksFilePath).onChange(async (value) => {
-        this.plugin.settings.tasksFilePath = value.trim() || DEFAULT_SETTINGS.tasksFilePath;
-        await this.plugin.saveSettings();
-        await this.plugin.reloadTasks();
-        updatePathWarning();
+      text.setPlaceholder("Tasks.md").setValue(this.plugin.settings.tasksFilePath);
+      // When the field is left, not on every keystroke.
+      text.inputEl.addEventListener("change", () => {
+        this.plugin.settings.tasksFilePath = text.getValue().trim() || DEFAULT_SETTINGS.tasksFilePath;
+        void this.plugin.saveSettings().then(() => this.plugin.reloadTasks()).then(updatePathWarning);
       });
     });
     const pathWarning = containerEl.createDiv({ cls: "belki-path-warning" });

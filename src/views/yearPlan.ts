@@ -2,7 +2,7 @@ import { App, Modal, Notice, setIcon } from "obsidian";
 import type { BelkiSettings, Task } from "../types";
 import type { TaskStore } from "../taskStore";
 import { isIsoDate, todayIso } from "../dateUtils";
-import { entriesForYear, entryDays, entryFirstDay, isEntryOn, isMissedMilestone, isPastEntry, quarterOf } from "../planning";
+import { entriesForYear, entryDays, entryFirstDay, firstDayInYear, isEntryOn, isMissedMilestone, isPastEntry, quarterOf } from "../planning";
 import { ConfirmModal } from "./ConfirmModal";
 import type { CalEvent } from "../calendar";
 
@@ -25,6 +25,8 @@ export class YearPlanState {
   year = new Date().getFullYear();
   showPast = true;
   addQuarter: number | null = null;
+  /** What's typed in the add form, kept when the board redraws under it. */
+  draft: { key: string; title: string; when: string; date: string; until: string; milestone: boolean } | null = null;
   /** Entries read from the archive note; null until loaded. */
   archived: Task[] | null = null;
   loadingArchive = false;
@@ -131,7 +133,7 @@ export function renderYearPlan(host: PlanningHost, state: YearPlanState, main: H
     stack.setCssProps({ "--belki-stack-order": String(collapsedQuarters.indexOf(true) + 1) });
   }
   for (let q = 1; q <= 4; q++) {
-    const inQuarter = entries.filter((e) => quarterOf(entryFirstDay(e)) === q);
+    const inQuarter = entries.filter((e) => quarterOf(firstDayInYear(e, state.year)) === q);
     const collapsed = collapsedQuarters[q - 1];
     const column = (collapsed && stack ? stack : grid).createDiv({ cls: "belki-year-quarter" });
     column.setCssProps({ order: String(q) });
@@ -166,7 +168,7 @@ export function renderYearPlan(host: PlanningHost, state: YearPlanState, main: H
       for (const entry of anyTime) renderEntryCard(host, body, entry, today, archivedIds.has(entry.id));
     }
     for (let m = (q - 1) * 3; m < q * 3; m++) {
-      const inMonth = inQuarter.filter((e) => e.precision !== "quarter" && Number(entryFirstDay(e).slice(5, 7)) - 1 === m);
+      const inMonth = inQuarter.filter((e) => e.precision !== "quarter" && Number(firstDayInYear(e, state.year).slice(5, 7)) - 1 === m);
       if (!inMonth.length) continue;
       body.createDiv({ cls: "belki-year-month", text: MONTHS[m] });
       for (const entry of inMonth) renderEntryCard(host, body, entry, today, archivedIds.has(entry.id));
@@ -254,11 +256,26 @@ function renderAddForm(host: PlanningHost, state: YearPlanState, parent: HTMLEle
   msLabel.appendText("Milestone");
   const error = form.createDiv({ cls: "belki-year-form-error" });
   error.hide();
+  const key = `${state.year}-Q${quarter}`;
+  if (state.draft?.key === key) {
+    title.value = state.draft.title;
+    when.value = state.draft.when;
+    date.value = state.draft.date;
+    until.value = state.draft.until;
+    milestone.checked = state.draft.milestone;
+    row.toggle(when.value === "day");
+  }
+  const keep = () => {
+    state.draft = { key, title: title.value, when: when.value, date: date.value, until: until.value, milestone: milestone.checked };
+  };
+  form.addEventListener("input", keep);
+  form.addEventListener("change", keep);
   const actions = form.createDiv({ cls: "belki-year-form-actions" });
   const cancel = actions.createEl("button", { text: "Cancel", attr: { type: "button" } });
   actions.createEl("button", { cls: "mod-cta", text: "Add", attr: { type: "submit" } });
   cancel.addEventListener("click", () => {
     state.addQuarter = null;
+    state.draft = null;
     host.render();
   });
   form.addEventListener("submit", (event) => {
@@ -277,6 +294,7 @@ function renderAddForm(host: PlanningHost, state: YearPlanState, parent: HTMLEle
         milestone: milestone.checked
       }).then((saved) => {
         if (!saved) return;
+        state.draft = null;
         state.addQuarter = null;
         host.render();
       });
@@ -292,6 +310,7 @@ function renderAddForm(host: PlanningHost, state: YearPlanState, parent: HTMLEle
       milestone: milestone.checked
     }).then((saved) => {
       if (!saved) return;
+      state.draft = null;
       state.addQuarter = null;
       state.year = Number(date.value.slice(0, 4));
       host.render();

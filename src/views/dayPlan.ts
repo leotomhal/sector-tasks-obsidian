@@ -237,9 +237,19 @@ function placeInLane(item: HTMLElement, from: number, to: number, slot: { lane: 
   item.setCssStyles({ left: `${left}%`, right: `${100 - left - width}%` });
 }
 
+function timelineRange(startHour: number, endHour: number): { start: number; end: number } {
+  const start = Math.min(startHour, 23) * 60;
+  return { start, end: Math.max(start + 60, Math.min(endHour, 24) * 60) };
+}
+/** Puts the "now" line at the current time; hidden outside the shown hours. */
+export function placeNowLine(line: HTMLElement, startHour: number, endHour: number, nowMin: number) {
+  const { start, end } = timelineRange(startHour, endHour);
+  line.toggle(nowMin >= start && nowMin <= end);
+  line.setCssStyles({ top: `${(nowMin - start) * PX_PER_MIN}px` });
+  line.setAttr("aria-label", `Now ${formatMinutes(nowMin)}`);
+}
 export function renderTimeline(parent: HTMLElement, host: TimelineHost, events: CalEvent[], day: string, nowMin: number) {
-  const start = Math.min(host.dayStartHour, 23) * 60;
-  const end = Math.max(start + 60, Math.min(host.dayEndHour, 24) * 60);
+  const { start, end } = timelineRange(host.dayStartHour, host.dayEndHour);
   const card = parent.createDiv({ cls: "belki-timeline" });
   const head = card.createDiv({ cls: "belki-planning-strip-head" });
   head.createSpan({ text: "Time blocks" });
@@ -301,7 +311,7 @@ export function renderTimeline(parent: HTMLElement, host: TimelineHost, events: 
     item.createEl("small", { text: `${formatMinutes(block.start)}–${formatMinutes(block.start + block.duration)}${conflict ? " · overlaps" : ""}` });
     item.addEventListener("click", () => new BlockModal(host, block, title).open());
   });
-  if (nowMin >= start && nowMin <= end) grid.createDiv({ cls: "belki-timeline-now", attr: { "aria-label": `Now ${formatMinutes(nowMin)}` } }).setCssStyles({ top: top(nowMin) });
+  placeNowLine(grid.createDiv({ cls: "belki-timeline-now" }), host.dayStartHour, host.dayEndHour, nowMin);
 }
 
 class BlockModal extends Modal {

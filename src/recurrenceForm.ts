@@ -48,9 +48,3 @@ export function ruleFromForm(form: RecurrenceForm): RepeatRule | undefined {
   if (form.frequency === "monthly") rule.dayOfMonth = Math.min(31, Math.max(1, Math.floor(form.dayOfMonth || 1)));
   return rule;
 }
-
-/** True when a rule can't be shown exactly in the form (e.g. "every 15 july"), so saving it unchanged matters. */
-export function isCustomRule(rule: RepeatRule | undefined): boolean {
-  if (!rule) return false;
-  return rule.frequency === "yearly" && (rule.month !== void 0 || rule.dayOfMonth !== void 0);
-}

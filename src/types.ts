@@ -38,6 +38,12 @@ export interface RepeatRule {
   weekday?: number;
   dayOfMonth?: number;
   month?: number;
+  /** "every week on Monday, Wednesday": all the weekdays, when there is more than one. */
+  weekdays?: number[];
+  /** "on the 1st and 15th": all the days of the month, when there is more than one. */
+  daysOfMonth?: number[];
+  /** Monthly on the nth `weekday` ("2nd Tuesday" = 2, "last Friday" = -1). */
+  nth?: number;
   raw?: string;
 }
 
@@ -52,6 +58,12 @@ export interface Task {
   scheduled?: string;
   start?: string;
   cancelledDate?: string;
+  /** Leading whitespace of the line, so nested tasks stay nested. */
+  indent?: string;
+  /** Obsidian block id ("^abc123" at the end of the line), written back last so links keep working. */
+  blockId?: string;
+  /** A 🔁 rule this plugin can't read (e.g. "daily"), written back unchanged. */
+  repeatRaw?: string;
   created?: string;
   due?: string;
   deadline?: string;
@@ -172,6 +184,8 @@ export interface BelkiSettings {
   waitingSince: Record<string, string>;
   /** Task id → the sector it is in and since when, to spot tasks stuck in a sector. */
   sectorSince: Record<string, { sector: string; since: string }>;
+  /** Repeating tasks checked off per day (ISO date), since their lines only move on. */
+  repeatDone: Record<string, number>;
   /** "Not today": ask what to do after a task's due date was moved this many times (0 = off). */
   postponeAsk: number;
   /** How often each open task (by 🆔) has been moved to a later date since the last ask. */

@@ -255,14 +255,24 @@ function parseTasksRecurrence(raw) {
     return { frequency: "weekdays", interval, mode, ends, raw: rawTrimmed };
   }
   const weekdayOnly = Object.keys(WEEKDAY_INDEX).find((d) => new RegExp(`^((\\d+|other)\\s+)?${d}s?\\b`).test(body));
+  const named = Object.keys(WEEKDAY_INDEX).filter((d) => body.includes(d)).map((d) => WEEKDAY_INDEX[d]);
   if (/\bweek(s)?\b/.test(body) || weekdayOnly) {
-    const wd = Object.keys(WEEKDAY_INDEX).find((d) => body.includes(d));
-    return { frequency: "weekly", interval, mode, ends, weekday: wd ? WEEKDAY_INDEX[wd] : void 0, raw: rawTrimmed };
+    const rule = { frequency: "weekly", interval, mode, ends, weekday: named[0], raw: rawTrimmed };
+    if (named.length > 1) rule.weekdays = named;
+    return rule;
   }
   if (/\bmonth(s)?\b/.test(body)) {
-    const domMatch = body.match(/on the (\d+)/);
-    const dayOfMonth = domMatch ? parseInt(domMatch[1], 10) : /\blast day\b/.test(body) ? 31 : void 0;
-    return { frequency: "monthly", interval, mode, ends, dayOfMonth, raw: rawTrimmed };
+    if (named.length) {
+      const ordinalMatch = body.match(/(\d+)(?:st|nd|rd|th)\s+(?:last\s+)?[a-z]+day/);
+      const n = ordinalMatch ? parseInt(ordinalMatch[1], 10) : 1;
+      return { frequency: "monthly", interval, mode, ends, weekday: named[0], nth: /\blast\b/.test(body) ? -n : n, raw: rawTrimmed };
+    }
+    const afterOn = body.split(/\bon\b/)[1] || "";
+    const days = [...afterOn.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\b/g)].map((m) => parseInt(m[1], 10)).filter((d) => d >= 1 && d <= 31);
+    if (/\blast day\b/.test(body)) days.push(31);
+    const rule = { frequency: "monthly", interval, mode, ends, dayOfMonth: days[0], raw: rawTrimmed };
+    if (days.length > 1) rule.daysOfMonth = days;
+    return rule;
   }
   const yearMonth = Object.keys(MONTH_INDEX).find((m) => body.includes(m));
   if (/\byear(s)?\b/.test(body) || yearMonth) {
@@ -338,6 +348,8 @@ function parseTaskLine(line, id, order) {
   const statusChar = m[2].toLowerCase();
   const completed = statusChar === "x";
   let body = m[3];
+  const blockMatch = body.match(/\s\^([A-Za-z0-9-]+)\s*$/);
+  if (blockMatch) body = body.slice(0, blockMatch.index);
   const due = dateAfter(E_DUE, body);
   const completedDate = dateAfter(E_DONE, body);
   const created = dateAfter(E_CREATED, body);
@@ -350,6 +362,7 @@ function parseTaskLine(line, id, order) {
   let repeat;
   const recurMatch = body.match(new RegExp(`${E_RECUR}\\s*([^#📅✅➕🆔⏳🛫❌🔺⏫🔼🔽⏬]+)`, "u"));
   if (recurMatch) repeat = parseTasksRecurrence(recurMatch[1]);
+  const repeatRaw = recurMatch && !repeat ? recurMatch[1].trim() : "";
   let priority = "none";
   for (const [emoji, p] of PRIORITY_EMOJI_TO_BELKI) {
     if (body.includes(emoji)) {
@@ -371,7 +384,10 @@ function parseTaskLine(line, id, order) {
   const planning = planningTag !== void 0;
   const precision = planningTag ? planningTagPrecision(planningTag) : "";
   const milestone = planning && tags.some((t) => t.toLowerCase() === MILESTONE_TAG);
-  const sectorTag = planning ? void 0 : tags.find((t) => SECTOR_SET.has(t.toLowerCase()));
+  const sectorTag = planning ? void 0 : SECTOR_TAGS.find((s) => {
+    var _a;
+    return s.toLowerCase() === ((_a = tags.find((t) => SECTOR_SET.has(t.toLowerCase()))) == null ? void 0 : _a.toLowerCase());
+  });
   const labelTags = tags.filter((t) => {
     const lower = t.toLowerCase();
     if (lower === TASK_MARKER_TAG || planningTagPrecision(t) !== null || milestone && lower === MILESTONE_TAG) return false;
@@ -403,6 +419,9 @@ function parseTaskLine(line, id, order) {
     extraProperties: [],
     order
   };
+  if (m[1]) task.indent = m[1];
+  if (blockMatch) task.blockId = blockMatch[1];
+  if (repeatRaw) task.repeatRaw = repeatRaw;
   if (planning) task.planning = true;
   if (planning && precision) {
     task.precision = precision;
@@ -413,7 +432,7 @@ function parseTaskLine(line, id, order) {
   return { task, indent };
 }
 function serializeTaskLine(task, indent = 0) {
-  const pad = " ".repeat(indent);
+  const pad = indent ? " ".repeat(indent) : task.indent || "";
   const box = task.completed ? "[x]" : task.status === "/" || task.status === "-" ? `[${task.status}]` : "[ ]";
   const parts = [task.title.trim()];
   parts.push(`#${TASK_MARKER_TAG}`);
@@ -429,6 +448,7 @@ function serializeTaskLine(task, indent = 0) {
   const pe = BELKI_TO_PRIORITY_EMOJI[task.priority];
   if (pe) parts.push(pe);
   if (task.repeat) parts.push(`${E_RECUR} ${serializeTasksRecurrence(task.repeat)}`);
+  else if (task.repeatRaw) parts.push(`${E_RECUR} ${task.repeatRaw}`);
   if (task.created) parts.push(`${E_CREATED} ${task.created}`);
   if (task.start) parts.push(`${E_START} ${task.start}`);
   if (task.scheduled) parts.push(`${E_SCHEDULED} ${task.scheduled}`);
@@ -436,6 +456,7 @@ function serializeTaskLine(task, indent = 0) {
   if (task.cancelledDate) parts.push(`${E_CANCELLED} ${task.cancelledDate}`);
   if (task.completed && task.completedDate) parts.push(`${E_DONE} ${task.completedDate}`);
   parts.push(`${E_ID} ${task.id}`);
+  if (task.blockId) parts.push(`^${task.blockId}`);
   return `${pad}- ${box} ${parts.join(" ")}`;
 }
 function ensureSectorInLine(line, sector) {
@@ -472,7 +493,9 @@ var SectorPickModal = class extends import_obsidian2.FuzzySuggestModal {
   }
   getItems() {
     const all = [{ tag: "", label: INBOX_SECTOR }, ...this.sectors.map((s) => ({ tag: s.tag, label: s.label }))];
-    return all.filter((s) => s.tag.toLowerCase() !== (this.current || "").toLowerCase());
+    const current = this.current;
+    if (current === null) return all;
+    return all.filter((s) => s.tag.toLowerCase() !== (current || "").toLowerCase());
   }
   getItemText(item) {
     return item.label;
@@ -771,9 +794,13 @@ function isEntryOn(entry, day) {
 function isMissedMilestone(entry, today) {
   return entry.milestone === true && !entry.completed && isPastEntry(entry, today);
 }
+function firstDayInYear(entry, year) {
+  const first = entryFirstDay(entry);
+  return first < `${year}-01-01` ? `${year}-01-01` : first;
+}
 function entriesForYear(entries, year) {
   const y = String(year);
-  return entries.filter((e) => isIsoDate(e.due) && (e.due.startsWith(y) || entryFirstDay(e).startsWith(y))).sort(compareEntries);
+  return entries.filter((e) => isIsoDate(e.due) && entryFirstDay(e) <= `${y}-12-31` && e.due >= `${y}-01-01`).sort(compareEntries);
 }
 function upcomingEntries(entries, today, days, includePeriods = false) {
   const until = shiftIsoDate(today, days);
@@ -8182,6 +8209,29 @@ var ICALmodule = {
 
 // src/calendar.ts
 var MAX_OCCURRENCES_PER_EVENT = 1500;
+var MAX_SKIPPED_PER_EVENT = 1e5;
+function localDay(ms) {
+  return toIsoDate(new Date(ms));
+}
+function parseFeed(ics) {
+  const read = (text2) => new ICALmodule.Component(ICALmodule.parse(text2));
+  try {
+    return read(ics);
+  } catch (error) {
+    const good = ics.replace(/^BEGIN:VEVENT[\s\S]*?^END:VEVENT[ \t]*\r?\n?/gm, (block) => {
+      try {
+        read(`BEGIN:VCALENDAR\r
+${block.trimEnd()}\r
+END:VCALENDAR`);
+        return block;
+      } catch (e) {
+        return "";
+      }
+    });
+    if (good === ics) throw error;
+    return read(good);
+  }
+}
 function dayOf(time) {
   return `${time.year}-${String(time.month).padStart(2, "0")}-${String(time.day).padStart(2, "0")}`;
 }
@@ -8197,7 +8247,7 @@ function text(component, name) {
 }
 function parseIcs(ics, feedId, fromDay, toDay) {
   var _a;
-  const root = new ICALmodule.Component(ICALmodule.parse(ics));
+  const root = parseFeed(ics);
   for (const tz of root.getAllSubcomponents("vtimezone")) {
     try {
       ICALmodule.TimezoneService.register(tz);
@@ -8222,9 +8272,10 @@ function parseIcs(ics, feedId, fromDay, toDay) {
     var _a2, _b, _c;
     if ((text(item.component, "status") || "").toUpperCase() === "CANCELLED") return;
     const allDay = start.isDate;
-    const startDay = dayOf(start);
-    let endDay = allDay ? shiftDay(dayOf(end), -1) : dayOf(end);
-    if (!allDay && end.hour === 0 && end.minute === 0 && end.second === 0 && endDay > startDay) endDay = shiftDay(endDay, -1);
+    const startMs = allDay ? void 0 : start.toJSDate().getTime();
+    const endMs = allDay ? void 0 : end.toJSDate().getTime();
+    const startDay = startMs === void 0 ? dayOf(start) : localDay(startMs);
+    let endDay = endMs === void 0 ? shiftDay(dayOf(end), -1) : localDay(Math.max(endMs - 1, startMs != null ? startMs : 0));
     if (endDay < startDay) endDay = startDay;
     if (endDay < fromDay || startDay > toDay) return;
     out.push({
@@ -8234,25 +8285,42 @@ function parseIcs(ics, feedId, fromDay, toDay) {
       allDay,
       startDay,
       endDay,
-      startMs: allDay ? void 0 : start.toJSDate().getTime(),
-      endMs: allDay ? void 0 : end.toJSDate().getTime(),
+      startMs,
+      endMs,
       location: ((_b = item.location) == null ? void 0 : _b.trim()) || void 0,
       description: ((_c = item.description) == null ? void 0 : _c.trim()) || void 0
     });
   };
-  const until = ICALmodule.Time.fromDateString(shiftDay(toDay, 1));
-  for (const event of masters.values()) {
-    if (!event.startDate) continue;
+  const until = ICALmodule.Time.fromDateString(shiftDay(toDay, 2));
+  const expand = (event) => {
+    var _a2;
+    if (!event.startDate) return;
     if (!event.isRecurring()) {
       add(event, event.startDate, event.endDate || event.startDate);
-      continue;
+      return;
     }
+    const lengthDays = Math.ceil(Math.max(0, ((_a2 = event.duration) == null ? void 0 : _a2.toSeconds()) || 0) / 86400);
+    const skipBefore = shiftDay(fromDay, -(lengthDays + 2));
+    const moved = event.exceptions;
     const iterator = event.iterator();
     let count = 0;
-    for (let next = iterator.next(); next && count < MAX_OCCURRENCES_PER_EVENT; next = iterator.next(), count++) {
+    let skipped = 0;
+    for (let next = iterator.next(); next && count < MAX_OCCURRENCES_PER_EVENT && skipped < MAX_SKIPPED_PER_EVENT; next = iterator.next()) {
       if (next.compare(until) >= 0) break;
+      if (dayOf(next) < skipBefore && !moved[next.toString()]) {
+        skipped++;
+        continue;
+      }
+      count++;
       const details = event.getOccurrenceDetails(next);
       add(details.item, details.startDate, details.endDate);
+    }
+  };
+  for (const event of masters.values()) {
+    try {
+      expand(event);
+    } catch (error) {
+      console.warn("[belki] Skipped a calendar event that can't be read.", error);
     }
   }
   return out.sort((a, b) => {
@@ -8458,9 +8526,18 @@ function placeInLane(item, from, to, slot) {
   const left = from + slot.lane * width;
   item.setCssStyles({ left: `${left}%`, right: `${100 - left - width}%` });
 }
+function timelineRange(startHour, endHour) {
+  const start = Math.min(startHour, 23) * 60;
+  return { start, end: Math.max(start + 60, Math.min(endHour, 24) * 60) };
+}
+function placeNowLine(line, startHour, endHour, nowMin) {
+  const { start, end } = timelineRange(startHour, endHour);
+  line.toggle(nowMin >= start && nowMin <= end);
+  line.setCssStyles({ top: `${(nowMin - start) * PX_PER_MIN}px` });
+  line.setAttr("aria-label", `Now ${formatMinutes(nowMin)}`);
+}
 function renderTimeline(parent, host, events, day, nowMin) {
-  const start = Math.min(host.dayStartHour, 23) * 60;
-  const end = Math.max(start + 60, Math.min(host.dayEndHour, 24) * 60);
+  const { start, end } = timelineRange(host.dayStartHour, host.dayEndHour);
   const card = parent.createDiv({ cls: "belki-timeline" });
   const head = card.createDiv({ cls: "belki-planning-strip-head" });
   head.createSpan({ text: "Time blocks" });
@@ -8520,7 +8597,7 @@ function renderTimeline(parent, host, events, day, nowMin) {
     item.createEl("small", { text: `${formatMinutes(block.start)}–${formatMinutes(block.start + block.duration)}${conflict ? " · overlaps" : ""}` });
     item.addEventListener("click", () => new BlockModal(host, block, title).open());
   });
-  if (nowMin >= start && nowMin <= end) grid.createDiv({ cls: "belki-timeline-now", attr: { "aria-label": `Now ${formatMinutes(nowMin)}` } }).setCssStyles({ top: top(nowMin) });
+  placeNowLine(grid.createDiv({ cls: "belki-timeline-now" }), host.dayStartHour, host.dayEndHour, nowMin);
 }
 var BlockModal = class extends import_obsidian4.Modal {
   constructor(host, block, title) {
@@ -8605,7 +8682,7 @@ function showSelectionContextMenu(store, tasks, event, onDone) {
   menu.addItem((item) => item.setTitle("No priority").onClick(() => same({ priority: "none" })));
   menu.addSeparator();
   menu.addItem((item) => item.setTitle("Move to sector…").setIcon("folder-input").onClick(() => {
-    new SectorPickModal(store.app, store.settings.sectors, void 0, (tag) => same({ project: tag })).open();
+    new SectorPickModal(store.app, store.settings.sectors, null, (tag) => same({ project: tag })).open();
   }));
   menu.addItem((item) => {
     item.setTitle(`Delete ${tasks.length} tasks…`).setIcon("trash-2").setWarning(true).onClick(() => {
@@ -9210,6 +9287,7 @@ var DEFAULT_SETTINGS = {
   waitingSince: {},
   waitingHighlightDays: 7,
   sectorSince: {},
+  repeatDone: {},
   postponeAsk: 3,
   postponeCounts: {},
   weeklyIntentionEnabled: true,
@@ -10098,7 +10176,7 @@ var BelkiSettingTab = class extends import_obsidian6.PluginSettingTab {
     }
     const newLabel = (rawLabel || "").trim() || newTag;
     const oldTag = current.tag;
-    const tagChanged = oldTag.toLowerCase() !== lower;
+    const tagChanged = oldTag !== newTag;
     if (tagChanged) {
       const affected = this.plugin.store.countTasksInSector(oldTag);
       if (affected > 0) {
@@ -10125,7 +10203,15 @@ var BelkiSettingTab = class extends import_obsidian6.PluginSettingTab {
     };
     applySectorSettings(sectors);
     if (tagChanged) {
-      await this.plugin.store.renameProject(oldTag, newTag);
+      if (this.plugin.store.countTasksInSector(oldTag) > 0 && !await this.plugin.store.renameProject(oldTag, newTag)) {
+        sectors[index] = current;
+        applySectorSettings(sectors);
+        await this.plugin.reloadTasks();
+        this.plugin.refreshBelkiViews();
+        new import_obsidian6.Notice("The sector was not renamed. Please try again.");
+        this.rerender();
+        return;
+      }
       const colorOverride = this.plugin.settings.projectColors[oldTag];
       if (colorOverride) {
         this.plugin.settings.projectColors[newTag] = colorOverride;
@@ -10409,11 +10495,10 @@ var BelkiSettingTab = class extends import_obsidian6.PluginSettingTab {
     containerEl.empty();
     applyBelkiFontSettings(containerEl, this.plugin.settings);
     new import_obsidian6.Setting(containerEl).setName("Tasks file").setDesc("Path to the file with your tasks. The plugin manages every line tagged #task in it.").addText((text2) => {
-      text2.setPlaceholder("Tasks.md").setValue(this.plugin.settings.tasksFilePath).onChange(async (value) => {
-        this.plugin.settings.tasksFilePath = value.trim() || DEFAULT_SETTINGS.tasksFilePath;
-        await this.plugin.saveSettings();
-        await this.plugin.reloadTasks();
-        updatePathWarning();
+      text2.setPlaceholder("Tasks.md").setValue(this.plugin.settings.tasksFilePath);
+      text2.inputEl.addEventListener("change", () => {
+        this.plugin.settings.tasksFilePath = text2.getValue().trim() || DEFAULT_SETTINGS.tasksFilePath;
+        void this.plugin.saveSettings().then(() => this.plugin.reloadTasks()).then(updatePathWarning);
       });
     });
     const pathWarning = containerEl.createDiv({ cls: "belki-path-warning" });
@@ -11060,7 +11145,7 @@ function validDate(y, m, d) {
   return iso(date);
 }
 function dateForWords(words, today, short) {
-  var _a;
+  var _a, _b;
   const w = words.toLowerCase().replace(/\s+/g, " ").trim();
   if (w === "heute" || w === "today") return today;
   if (w === "morgen" || w === "tomorrow" || w === "tmr") return addDays(today, 1);
@@ -11069,6 +11154,11 @@ function dateForWords(words, today, short) {
   if (w === "nächste woche" || w === "naechste woche" || w === "next week") return addDays(today, (1 - dow + 7) % 7 || 7);
   const weekday = (_a = WEEKDAYS_FULL[w]) != null ? _a : short ? WEEKDAYS_SHORT[w] : void 0;
   if (weekday !== void 0) return addDays(today, (weekday - dow + 7) % 7 || 7);
+  const morning = /^(\S+) morgen$/.exec(w);
+  if (morning && !NOT_AT_END.has(morning[1])) {
+    const day = (_b = WEEKDAYS_FULL[morning[1]]) != null ? _b : short ? WEEKDAYS_SHORT[morning[1]] : void 0;
+    if (day !== void 0) return addDays(today, (day - dow + 7) % 7 || 7);
+  }
   const inDays = /^in (\d{1,3}) (tag|tagen|tage|day|days|woche|wochen|week|weeks)$/.exec(w);
   if (inDays) return addDays(today, Number(inDays[1]) * (/^(woche|wochen|week|weeks)$/.test(inDays[2]) ? 7 : 1));
   const german = /^(\d{1,2})\.(\d{1,2})\.(\d{4})?$/.exec(w);
@@ -11122,6 +11212,8 @@ var YearPlanState = class {
     this.year = (/* @__PURE__ */ new Date()).getFullYear();
     this.showPast = true;
     this.addQuarter = null;
+    /** What's typed in the add form, kept when the board redraws under it. */
+    this.draft = null;
     /** Entries read from the archive note; null until loaded. */
     this.archived = null;
     this.loadingArchive = false;
@@ -11216,7 +11308,7 @@ function renderYearPlan(host, state, main) {
     stack.setCssProps({ "--belki-stack-order": String(collapsedQuarters.indexOf(true) + 1) });
   }
   for (let q = 1; q <= 4; q++) {
-    const inQuarter = entries.filter((e) => quarterOf(entryFirstDay(e)) === q);
+    const inQuarter = entries.filter((e) => quarterOf(firstDayInYear(e, state.year)) === q);
     const collapsed = collapsedQuarters[q - 1];
     const column = (collapsed && stack ? stack : grid).createDiv({ cls: "belki-year-quarter" });
     column.setCssProps({ order: String(q) });
@@ -11251,7 +11343,7 @@ function renderYearPlan(host, state, main) {
       for (const entry of anyTime) renderEntryCard(host, body, entry, today, archivedIds.has(entry.id));
     }
     for (let m = (q - 1) * 3; m < q * 3; m++) {
-      const inMonth = inQuarter.filter((e) => e.precision !== "quarter" && Number(entryFirstDay(e).slice(5, 7)) - 1 === m);
+      const inMonth = inQuarter.filter((e) => e.precision !== "quarter" && Number(firstDayInYear(e, state.year).slice(5, 7)) - 1 === m);
       if (!inMonth.length) continue;
       body.createDiv({ cls: "belki-year-month", text: MONTHS[m] });
       for (const entry of inMonth) renderEntryCard(host, body, entry, today, archivedIds.has(entry.id));
@@ -11314,6 +11406,7 @@ function renderEntryCard(host, parent, entry, today, readOnly) {
   });
 }
 function renderAddForm(host, state, parent, quarter) {
+  var _a;
   const form = parent.createEl("form", { cls: "belki-year-form" });
   const titleLabel = form.createEl("label", { text: "Title" });
   const title = titleLabel.createEl("input", { attr: { type: "text", required: "", autocomplete: "off" } });
@@ -11336,11 +11429,26 @@ function renderAddForm(host, state, parent, quarter) {
   msLabel.appendText("Milestone");
   const error = form.createDiv({ cls: "belki-year-form-error" });
   error.hide();
+  const key = `${state.year}-Q${quarter}`;
+  if (((_a = state.draft) == null ? void 0 : _a.key) === key) {
+    title.value = state.draft.title;
+    when.value = state.draft.when;
+    date.value = state.draft.date;
+    until.value = state.draft.until;
+    milestone.checked = state.draft.milestone;
+    row.toggle(when.value === "day");
+  }
+  const keep = () => {
+    state.draft = { key, title: title.value, when: when.value, date: date.value, until: until.value, milestone: milestone.checked };
+  };
+  form.addEventListener("input", keep);
+  form.addEventListener("change", keep);
   const actions = form.createDiv({ cls: "belki-year-form-actions" });
   const cancel = actions.createEl("button", { text: "Cancel", attr: { type: "button" } });
   actions.createEl("button", { cls: "mod-cta", text: "Add", attr: { type: "submit" } });
   cancel.addEventListener("click", () => {
     state.addQuarter = null;
+    state.draft = null;
     host.render();
   });
   form.addEventListener("submit", (event) => {
@@ -11359,6 +11467,7 @@ function renderAddForm(host, state, parent, quarter) {
         milestone: milestone.checked
       }).then((saved) => {
         if (!saved) return;
+        state.draft = null;
         state.addQuarter = null;
         host.render();
       });
@@ -11374,6 +11483,7 @@ function renderAddForm(host, state, parent, quarter) {
       milestone: milestone.checked
     }).then((saved) => {
       if (!saved) return;
+      state.draft = null;
       state.addQuarter = null;
       state.year = Number(date.value.slice(0, 4));
       host.render();
@@ -11638,6 +11748,7 @@ function renderLinkedText(text2, el, app) {
     } else if (match[5]) {
       const a = el.createEl("a", { text: match[6], href: match[7], cls: "external-link" });
       a.setAttribute("rel", "noopener noreferrer");
+      a.addEventListener("click", (e) => e.stopPropagation());
       last = match.index + match[5].length;
     } else {
       const full = match[0];
@@ -11646,6 +11757,7 @@ function renderLinkedText(text2, el, app) {
       const href = url.startsWith("www.") ? `https://${url}` : url;
       const a = el.createEl("a", { text: url, href, cls: "external-link" });
       a.setAttribute("rel", "noopener noreferrer");
+      a.addEventListener("click", (e) => e.stopPropagation());
       if (trailing) el.appendText(trailing);
       last = match.index + full.length;
     }
@@ -11702,7 +11814,7 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
     this.composerCleanup = null;
     this.renderScheduled = false;
     this.handleRootKeyDown = (event) => {
-      if (this.reviewOpen && event.key !== "Escape") {
+      if (this.reviewOpen && event.key !== "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey) {
         const target = event.target;
         const isFormField = target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
         if (!isFormField) {
@@ -12397,6 +12509,7 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
         if (date >= sinceIso) count++;
       }
     }
+    for (const [day, done] of Object.entries(this.settings.repeatDone)) if (day >= sinceIso) count += done;
     return count;
   }
   renderCompletedStats(parent, tasks) {
@@ -13486,6 +13599,11 @@ var TaskBoardView = class extends import_obsidian9.ItemView {
     void this.saveSettings();
     this.render();
   }
+  /** Moves the timeline's "now" line without redrawing the board. */
+  updateNowLine() {
+    const line = this.containerEl.querySelector(".belki-timeline-now");
+    if (line) placeNowLine(line, this.settings.dayStartHour, this.settings.dayEndHour, nowMinutes());
+  }
   timelineHost() {
     const tasks = new Map(this.store.getTasks().map((t) => [t.id, t]));
     return {
@@ -14495,8 +14613,14 @@ function searchableText(task) {
 }
 
 // src/repeatUtils.ts
+function nthWeekday(year, month, weekday, nth) {
+  const last = new Date(year, month + 1, 0).getDate();
+  const days = [];
+  for (let d = 1; d <= last; d++) if (new Date(year, month, d).getDay() === weekday) days.push(d);
+  return nth < 0 ? days[Math.max(0, days.length + nth)] : days[Math.min(nth, days.length) - 1];
+}
 function nextOccurrence(rule, fromDate) {
-  var _a, _b;
+  var _a, _b, _c, _d;
   const [year, month, day] = fromDate.split("-").map(Number);
   const date = new Date(year, month - 1, day);
   const interval = (_a = rule.interval) != null ? _a : 1;
@@ -14505,6 +14629,14 @@ function nextOccurrence(rule, fromDate) {
       date.setDate(date.getDate() + interval);
       break;
     case "weekly":
+      if ((_b = rule.weekdays) == null ? void 0 : _b.length) {
+        const before = (date.getDay() + 6) % 7;
+        do
+          date.setDate(date.getDate() + 1);
+        while (!rule.weekdays.includes(date.getDay()));
+        if ((date.getDay() + 6) % 7 <= before) date.setDate(date.getDate() + 7 * (interval - 1));
+        break;
+      }
       if (rule.weekday === void 0) {
         date.setDate(date.getDate() + 7 * interval);
         break;
@@ -14520,7 +14652,28 @@ function nextOccurrence(rule, fromDate) {
       }
       break;
     case "monthly": {
-      const targetDay = (_b = rule.dayOfMonth) != null ? _b : date.getDate();
+      if (rule.nth && rule.weekday !== void 0) {
+        date.setDate(1);
+        date.setMonth(date.getMonth() + interval);
+        date.setDate(nthWeekday(date.getFullYear(), date.getMonth(), rule.weekday, rule.nth));
+        break;
+      }
+      if ((_c = rule.daysOfMonth) == null ? void 0 : _c.length) {
+        const clamp = (y, mo) => {
+          const last = new Date(y, mo + 1, 0).getDate();
+          return (rule.daysOfMonth || []).map((d) => Math.min(d, last)).sort((a, b) => a - b);
+        };
+        const later = clamp(date.getFullYear(), date.getMonth()).find((d) => d > date.getDate());
+        if (later) {
+          date.setDate(later);
+          break;
+        }
+        date.setDate(1);
+        date.setMonth(date.getMonth() + interval);
+        date.setDate(clamp(date.getFullYear(), date.getMonth())[0]);
+        break;
+      }
+      const targetDay = (_d = rule.dayOfMonth) != null ? _d : date.getDate();
       date.setDate(1);
       date.setMonth(date.getMonth() + interval);
       const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
@@ -14697,10 +14850,6 @@ function ruleFromForm(form) {
   if (form.frequency === "monthly") rule.dayOfMonth = Math.min(31, Math.max(1, Math.floor(form.dayOfMonth || 1)));
   return rule;
 }
-function isCustomRule(rule) {
-  if (!rule) return false;
-  return rule.frequency === "yearly" && (rule.month !== void 0 || rule.dayOfMonth !== void 0);
-}
 
 // CHANGELOG.md
 var CHANGELOG_default = '# Changelog\n\nAll notable changes to Sector Tasks are documented here. Versions follow the\n`manifest.json` version; dates are release dates.\n\n## 1.9.0\n\n### New\n- **Sector limits.** Give a sector a maximum number of open tasks under Settings → Sectors, in the *Max* field. When the sector holds more, its count in the sidebar and on the board turns red, for example `17/15`.\n- **Capacity in the weekly review.** The weekly review shows how many tasks you finished per week over the last four weeks, next to how many your first sector holds now. Repeating tasks leave no record when they move on, so they aren\'t counted.\n- **Plan the week.** On desktop, the weekly review now ends in Upcoming\'s week view. A **To plan** strip lists your first sector\'s tasks that have no date yet; drag them onto the days, next to your calendar. The **Plan week** button in the week view opens the strip any time. You can turn the automatic step off under Settings → Sectors.\n- **Holiday mode.** The **Plan an absence (holiday mode)** command moves every repeating task that falls due while you\'re away to its first date afterwards, so you don\'t come back to a pile of overdue routines. One-off tasks in that time are listed, and you can choose to move them to the day after. It\'s done in one step, with Undo.\n\n## 1.8.1\n\n### Fixed\n- **No risk to the tasks file at startup.** If a task was saved in the first moments after Obsidian started, before the tasks file had been read, the file could be replaced by just that one task. Sector Tasks now refuses to save until the file has been read, and asks you to try again.\n- **"Skip this time" never moves a task closer.** With a "when done" rule, skipping counted from today, so a task due in two weeks could jump to tomorrow. It now always moves to an occurrence after both the current date and today.\n- **Dates in words only where you see the preview.** They now apply in the Inbox field and the brain dump only, not to pasted lists or "Add selected lines to inbox". Text with a repeat rule (`Pay rent 🔁 every friday`) is left alone; before, "friday" was taken as the due date and the rule turned yearly. Everyday words at the end ("in the sun", "the cat sat", "wed") no longer become dates.\n- **Labels with letters like ü, ö or ß** (`#Büro`) are now read as labels, as in Obsidian, instead of staying in the title.\n- **Repairing `#ınterview`-style labels.** Run the **Normalize labels** command once: it turns the dotless ı that versions before 1.8.0 wrote into a plain i. It only runs when you start it, so genuine Turkish labels are never changed on their own.\n- **Repeat rules.** `every 2 mondays` repeats every other Monday instead of every Monday. `every month on the last day` is monthly and stays on the month\'s last day; before, it was read as daily. `every other day` (and week, month, year) repeats every second one.\n- **Cancelled year-plan entries** (`- [-]`) no longer show up in the year plan.\n- **Show in file** for a line without `🆔` no longer lands on a different task that starts with the same words.\n\n## 1.8.0\n\n### New\n- **Dates in words when capturing.** In the Inbox field, the brain dump and pasted lists, a date written as a word at the end or start becomes the due date: `Call Krause fr`, `morgen Folien schicken`, `Report in 3 tagen`, `15.12. Jahresbericht`, as well as `heute`, `übermorgen`, `nächste woche`, weekdays and the English words. At the start, short day names need a colon (`fr: …`), so titles like "So viel wie möglich" stay as they are. A line under the Inbox field shows the date it read before you press Enter. It\'s a fixed word list, no AI, and can be turned off in the settings.\n- **Week view in Upcoming** (desktop). Switch between **List** and **Week**. The week shows the next seven days as columns with calendar events, year-plan entries and the tasks due that day. Drag a task to another day to change its date. Tasks further out are listed below under *Later*.\n- **Move to sector…** in the right-click menu, for one task or a whole selection.\n- **Skip this time** for recurring tasks: the task jumps to its next occurrence without counting as done.\n- **Delete a selection** from the right-click menu, after a confirmation. Undo puts every task back where it was.\n- **Not today.** When you\'ve moved a task\'s due date later three times, Sector Tasks asks what to do instead: make it smaller, drop the date, move it to Long term, or keep the new date. You can set the number under Settings → Sectors (0 turns it off).\n- **Intention for the week.** After the weekly review you\'re asked for one sentence about what should really have happened by the end of next week. It stays at the top of Today and the Today sidebar until the next weekly review. There is also a **Set intention for the week** command.\n\n### Fixed\n- **Recurring tasks.**\n  - `every monday`, written without "week", was read as yearly. It is now weekly.\n  - Weekly tasks set to a weekday could skip a week when counted from completion.\n  - `every month on the 31st` drifted to the 28th after February.\n  - `every 2 years on july 15` read the day as 2.\n  - A sector tag written after the 🔁 rule was lost.\n- **Labels with a capital I.** When Sector Tasks rewrote a line, `#Interview` became `#ınterview` with a dotless ı (Turkish casing rules). Labels now use plain `i` (see 1.8.1 for repairing existing ones).\n- **Cancelled tasks** (`- [-]`) no longer show up as open or overdue. They stay in the file unchanged.\n- **Timeline.** Events and blocks that overlap are now shown side by side instead of on top of each other.\n- **Calendars.** A calendar that can\'t be reached is no longer retried every minute.\n- **Time blocks** on a line you just typed into the file no longer disappear after a reload.\n- **Startup.** The tasks file is now read once Obsidian has finished loading the vault.\n- **Reviews.** A review keeps all its tasks if the file is reread in between. The daily review no longer shows Inbox tasks twice.\n- **Show in file** now also finds lines that don\'t have a `🆔` yet.\n\n### Changed\n- UI texts follow Obsidian\'s style guide. Three commands have new names: **Normalize labels**, **Quick add task to inbox** and **Open today sidebar**. Your hotkeys keep working.\n- The "With deadline" filter and the "Deadline" sort are gone. The file format has no deadline, so they were always empty.\n\n## 1.7.0\n\n### New\n- **Brain dump.** The **Brain dump to inbox** command, or the brain icon in the ribbon (handy on a phone), opens a window from anywhere in Obsidian. Write one task per line, and `Cmd/Ctrl+Enter` saves them all to the Inbox. Text you close without saving is still there the next time you open it, until Obsidian restarts.\n- **Selected lines to the Inbox.** Select lines in any note and run **Add selected lines to inbox**: each line becomes a task, and the note stays as it is.\n- **Notes for tasks.** Right-click a task → **Create note** makes a note named after the task, turns the task\'s title into a link to it and opens it. If a note with that name already exists, it\'s linked instead of overwritten. Once linked, the menu says **Open note**. In the settings you can choose the folder (by default the tasks file\'s folder) and an optional template with `{{title}}`, `{{date}}` and `{{tasks}}`.\n- **Linked to this note.** The Today sidebar lists the open tasks that link to the note you\'re looking at.\n- **Task from a calendar event.** The event details have a **Create task** button. It opens the editor with the event\'s title and date filled in, for example to prepare for it.\n- **Calendar in the reviews.** With calendars on, the Daily Review shows tomorrow\'s events and the Weekly Review the next 7 days, so you can plan around them.\n\n### Fixed\n- **Editing year-plan entries.** Choosing Edit on an entry sometimes did nothing, so the only way to change it was in the file. This happened when the entry had no `🆔` and the tasks file had been reread in the meantime. The entry is now found again by its title and dates. Edit is also the main button in the entry dialog, and clicking the title or the date opens the editor too.\n\n## 1.6.1\n\n### Fixed\n- **Focus in Today showed too much.** "Must do" and "Next" listed every priority 1 and 2 task, whatever its date. They now only take tasks due today or overdue (within the overdue range you chose), so a P1 task for next month no longer crowds today.\n\n## 1.6.0\n\n### New\n- **Calendars (optional, off by default).** Show events from one or more online calendars next to your tasks, read-only. Turn it on under Settings → Calendars and add a calendar\'s iCal address (for Google Calendar: the calendar\'s settings → *Secret address in iCal format*). Events appear in a **Day plan** at the top of Today, in Upcoming for the next 14 days and in the Today sidebar. Recurring events, moved or cancelled occurrences and time zones are handled. Each calendar gets its own color and a switch to also show its events in the year plan. Click an event for its details. Calendars refresh every 30 minutes (adjustable) and with the **Refresh calendars** command; the last good copy is kept, so the day plan works offline. The plugin only downloads the addresses you enter and never writes to your calendar.\n- **Time blocking (optional, off by default).** Turn on **Time blocking in today** in the settings, and Today gets a timeline, 8:00 to 18:00 unless you change it. Drag a task onto a slot, or choose **Plan a time today…** in its context menu and tap a slot. Click a block to change its length or remove it. Blocks sit next to your calendar events, are marked when they overlap one, and show as a small time on the task row. They\'re kept in the plugin\'s data, not in your tasks file, and expire the next day. On a phone, switch between List and Timeline at the top.\n- **Focus in Today (optional, off by default).** Today can start with "Must do" (your P1 tasks, up to 2) and "Next" (your P2 tasks, up to 8). The count turns red when there are more. Turn it on with **Focus in today** in the settings.\n- **Stuck tasks.** A task that sits 3 weeks in the same sector gets a note on its weekly-review card and a small "3 wk" on the board, and the review summary note gets a "Stuck" list. Only sectors in the weekly review count, recurring tasks never do, and moving a task restarts the count. Change the weeks or turn it off (0) under Settings → Sectors.\n- **Paste a list into the Inbox.** Pasting several lines into the capture field creates one task per line; list markers and checkboxes are dropped.\n- **Edit a selection at once.** Right-click a multi-selection to set the due date, snooze or set the priority for all selected tasks.\n- **Year plan in more places.** The Monthly Review shows what\'s coming up in the next two months, and the Today sidebar shows entries running today or starting tomorrow.\n\n### Changed\n- The bottom button in the Inbox now reads **Add with details…**.\n\n### Internal\n- The stacked quarters in the year plan no longer use `display: contents`, which Obsidian\'s plugin review reported. Nothing looks different.\n- Calendar files are read with ical.js (MPL-2.0), which makes the plugin file larger.\n\n## 1.5.4\n\n### Changed\n- **Folded quarters take less room.** In the year plan on a wide screen, folded quarters now sit stacked in a narrow column on the left, and the open quarters use the rest of the width. On a phone the quarters stay in order, Q1 to Q4.\n- Reached milestones are crossed out with the title dimmed instead of a separately colored line.\n\n### Internal\n- Two CSS details changed so Obsidian\'s plugin review no longer reports "multicolumn" and "text-decoration" as partially supported. Nothing looks different.\n\n## 1.5.3\n\n### New\n- **Turn the year plan off** if you don\'t use it: Settings → Year plan. The year plan view, the planning strips on Today and Upcoming, and the Overview\'s next events disappear. Any `#planning` lines stay in your file untouched and don\'t show up as tasks.\n\n### Changed\n- Refreshed plugin description and README: what Sector Tasks does today (board, guided reviews, year plan, its own editor) and that the Tasks plugin isn\'t needed.\n\n## 1.5.2\n\n### New\n- **Fold quarters in the year plan.** Click a quarter\'s header to fold or unfold it. Past quarters start folded, so the current quarter and the ones ahead are what you see first.\n\n### Fixed\n- **Pasted lines were sometimes ignored.** Text copied on a phone can carry non-breaking spaces instead of normal ones. Obsidian still shows such a line as a checkbox, but Sector Tasks didn\'t read it, so it never appeared on the board. Those lines are read now and written back with normal spaces.\n\n## 1.5.1\n\n### New\n- **Planning entries with only a month or a quarter.** When there\'s no exact day yet, choose "Sometime in April" or "Sometime in Q2" in the editor or in the year plan\'s **+ Add** form. In the file these are tagged `#planning/month` or `#planning/quarter`, with the period\'s first day as the 📅 date. The year plan shows them at the top of their month (with the month instead of a day number) or in an "Any time in Q2" group at the top of the quarter. They count as past only once the whole month or quarter is over, and they stay out of the day-based strips on Today and Upcoming.\n\n## 1.5.0\n\n### New\n- **The Tasks plugin is no longer needed.** Sector Tasks now has its own editor for adding and editing tasks: title, sector, priority, due date (with Today / Tomorrow / Next week buttons), labels (with suggestions from the ones you already use) and repeat (every day, weekday, week on a chosen day, month on a chosen day, or year; every N; optionally counted from when it\'s done). It shows the exact `🔁` text it writes. A repeat rule you wrote earlier, like `every 15 july`, stays exactly as it is unless you change it. `Cmd/Ctrl+Enter` saves. Your file keeps the same Tasks emoji format, so you can keep the Tasks plugin installed or remove it.\n- **Year plan:** appointments and milestones as lines in your tasks file, tagged `#planning` (add `#milestone` for milestones). A new **Year plan** view in the sidebar shows the four quarters side by side with the months inside; past entries turn grey, and a milestone still open after its date says **Not reached**. Add an entry right in its quarter, and click one to edit it, jump to its line, or delete it. Multi-day entries use a start date: `🛫 2026-09-16 📅 2026-09-17`.\n- Planning entries never show up as tasks. **Today** and **Upcoming** show them in a small strip above your tasks, and the **Overview** lists the next ones.\n- New planning entries are kept together under a `## Planning` heading at the end of your tasks file, sorted by date. Once a year is over, its entries move to the archive note (Settings → Archive past years\' planning, on by default); the year plan still shows them, read-only.\n\n### Fixed\n- Monthly repeat rules are written as "on the 1st", "on the 2nd" instead of "on the 1th".\n\n## 1.4.0\n\n### New\n- **Snooze:** right-click a task and snooze it by 1, 3 or 7 days. Each entry shows the date the task moves to. It counts from the due date if that\'s still ahead, otherwise from today, so an overdue task never lands in the past again.\n- **Waiting age:** tasks in your Waiting sector show how long they\'ve been waiting ("Waiting 12 d"), on the board and in the review. After 7 days the count turns red as a nudge to follow up; change or turn off the threshold under Settings → Sectors. The date lives in the plugin\'s data, not in your tasks file. Tasks that were already waiting start from their ➕ created date.\n- **Quick capture:** the Inbox (and the Overview\'s Inbox tab) has a text field. Type a task, press Enter, done — no dialog. `#labels`, a `#sector` tag, priority emojis and `📅` dates in the text work as usual.\n- **Review summary note** (optional, off by default): after a weekly or monthly review, a note in your `Reviews` folder lists what you finished, what moved or was deleted during the review, what\'s new, who you\'re waiting on and for how long, and open/overdue tasks per sector. Turn it on under Settings → Write a review summary note.\n- **Sectors settings page:** the sector list moved from the main settings to its own "Sectors" page (a collapsible group on Obsidian before 1.13). Renaming a sector\'s tag or removing a sector now asks first and tells you how many tasks are affected.\n\n### Fixed\n- **Scheduled, start and cancelled dates are no longer lost.** Whenever the plugin saved, it rewrote every task line and dropped `⏳` scheduled, `🛫` start and `❌` cancelled dates, and turned `[/]` (in progress) and `[-]` (cancelled) back into open tasks — even on lines you never touched. These are now kept. Completing a recurring task moves `⏳`/`🛫` along with the due date.\n- **Task row buttons on phones:** the jump and delete buttons overlapped the card\'s edge and looked mismatched. They\'re now two flat icons side by side with room to tap.\n- **Today header:** the section shows "Tuesday, 4 Nov" instead of repeating "Today", and the task count isn\'t shown twice.\n\n### Internal\n- `getFileByPath`/`getFolderByPath` where only one kind of file is needed; tsconfig ready for TypeScript 7 (`moduleResolution: bundler`, no `baseUrl`).\n\n## 1.3.14\n\n### New\n- **Release notes in Obsidian:** after the plugin updates, this "What\'s new" dialog shows what changed — including every version you skipped. It doesn\'t appear on a fresh install, you can turn it off under Settings → Show release notes after updates, and the **Show release notes** command opens it again any time.\n\n## 1.3.13\n\n### New\n- **Editorial style:** a new Appearance → Theme → Style option (default unchanged). Serif page titles with a short line above them, sections as cards with a header tinted in the sector\'s color, dates and labels as pills (overdue red, today warm), and the Overview\'s rings and counters as tiles with the sector tabs as a segmented bar. It brings its own warm light and dark palette when the color scheme follows Obsidian; a fixed or custom scheme keeps its colors.\n\n### Fixed\n- **Deleting a task now asks first.** The × on a task row used to delete the line immediately, with no way back. It now opens a "Delete task?" dialog, and after deleting, a notice with **Undo** restores the task at the same place in the file — under the same heading even if the file changed in between. Deleting from the review walkthrough\'s X hotkey gets the same Undo.\n\n## 1.3.12\n\n### New\n- **Start view:** choose which view the board opens on — Overview, Today, Inbox, or Upcoming (Settings → Start view; default Today). New board tabs start there, and the ribbon icon, the Open command, and the Today sidebar\'s board button return to it.\n\n### Fixed\n- **"Open search" after a restart:** when the board tab had been restored at startup but not shown yet, the command focused the board without opening search. The Today sidebar\'s board button had the same problem.\n- **Settings synced from another device** (e.g. via Obsidian Sync) are now picked up. Previously the plugin kept its old settings in memory and the next save on this device overwrote the synced ones — a review in progress, renamed sectors, colors.\n\n### Internal\n- Type checks and lint now run against the Obsidian 1.14.4 API and the current plugin-review rules.\n\n## 1.3.11\n\n### Internal\n- Cleared the remaining finding from Obsidian\'s plugin review: the settings tab no longer calls the deprecated `display()` from plugin code. The fallback settings tab for Obsidian < 1.13 is unchanged and `minAppVersion` stays 1.7.2.\n\n## 1.3.10\n\n### Fixed\n- **Faster board with large task files:** rendering the board no longer re-reads and copies every task once per visible row. A leftover sub-task counter did this on every row without ever showing anything (sub-tasks aren\'t supported), and the drag-target check did the same in the Upcoming view. With 1,000 tasks this saved roughly 290 ms on every re-render — i.e. on every check-off, drag, or edit.\n\n### Internal\n- CI and release builds run on Node 22 (Node 20 is end-of-life).\n- Resolved the three high-severity `npm audit` advisories in the lint tooling. None of them ever shipped in the plugin, which has no runtime dependencies.\n- README feature list and roadmap brought up to date with 1.3.4–1.3.9.\n\n## 1.3.9\n\n### New\n- **Overview:** a new sidebar entry adds a landing dashboard — two progress rings (Today, and whichever sector tab is selected below it), Overdue/Done today/Done this week counters, a sector tab bar (Inbox first, then sectors in settings order), and a quick-add + mini task list scoped to the selected tab. Built around sectors rather than due dates, since sector is the plugin\'s actual organizing concept.\n\n## 1.3.8\n\n### New\n- **Single-line task rows:** a new Appearance → Layout → Task rows setting (default "Stacked", the unchanged existing layout) offers "Single line" — title, due date, labels, and the project chip on one row instead of a title line with a meta line below it, for a noticeably shorter list. The description isn\'t shown in this mode (a full description doesn\'t fit one line without turning into unreadable fragments); the title truncates with an ellipsis instead of wrapping.\n\n## 1.3.7\n\n### New\n- **Combine sectors into one view:** Ctrl/Cmd+click a sector in the sidebar to add it to the current view instead of replacing it — see everything from "This Week" and "Next Week" together, sorted and grouped as usual, each task still carrying its sector chip. A plain click still switches to just that one sector.\n\n### Fixed\n- The plugin version in `manifest.json` had drifted out of sync with the published 1.3.6 tag/release (still said 1.3.5). Corrected here.\n\n## 1.3.6\n\n### New\n- **Completed-view stats:** two numbers at the top of the Completed view show how many tasks were finished today and this ISO week, counted from the existing `✅` dates (recurring tasks included, counted once per completion event).\n\n### Internal\n- Fixed the release workflow\'s notes fallback (`gh release edit` has no `--generate-notes` flag) and bumped the workflow actions to their current majors.\n\n## 1.3.5\n\n### New\n- **Undo after checking a task off:** completing a task now shows a short notice with an inline "Undo" that restores the state from before — completed flag, completion date, due date, repeat rule and recorded occurrences. This covers recurring tasks too, where completing silently reschedules the task to its next due date. Also available as the **"Undo last completed task"** command, so it can get a hotkey; it works from the board, the Today sidebar, and the review walkthrough\'s `D` action.\n\n### Docs\n- The README no longer hardcodes the version number (it had gone stale twice, since release commits don\'t touch it) and links to the releases page instead.\n- Backfilled the missing 1.3.3 changelog entry.\n- `package-lock.json` now tracks the released version.\n\n## 1.3.4\n\n### New\n- **Combined right-click menu:** right-clicking a task row (board or Today sidebar) now opens one menu with due date (Today/Tomorrow/Next week/Remove) and priority (P1-P4/No priority) together, instead of two separate menus split across the row and the checkbox.\n\n### Fixed\n- **Priority now visible on open board tasks:** the board\'s task checkbox only showed its priority color once a task was checked off; it now shows it while open too, matching the Today sidebar checkbox. Priority is visible directly in the sector columns, not only via the priority sort/group mode.\n\n## 1.3.3\n\n### New\n- **Right-click priority menu:** right-clicking a task\'s checkbox (board or Today sidebar) opened a menu to set P1-P4 or clear the priority, without going through the Tasks modal. Superseded in 1.3.4, which merged it into the row\'s context menu.\n\n### Docs\n- Fixed the README\'s "Current version" line, which was still showing 1.2.1.\n- Trimmed two backlog ideas from the roadmap that are no longer wanted: the "overdue → today" bulk action and the focus-timer/Pomodoro idea.\n\n## 1.3.2\n\n### Changed\n- **Search results:** completed tasks (shown when the "search excludes completed tasks" setting is off) now sort after active matches, appear italic and greyed, and carry a "Completed" badge in the result meta row.\n\n## 1.3.1\n\n### Fixed\n- Restored support for Obsidian 1.7.2: `minAppVersion` is back to 1.7.2. Obsidian 1.13+ keeps the new declarative settings tab (settings search, drag-and-drop sectors); older versions get the previous imperative settings tab as a fallback. Version 1.3.0 itself remains marked as requiring 1.13.0 in `versions.json`, since it shipped without that fallback.\n\n## 1.3.0\n\n### New\n- Settings migrated to Obsidian\'s declarative settings API (`getSettingDefinitions()`): all Sector Tasks settings now appear in Obsidian\'s settings search (Obsidian 1.13+), sectors can be reordered by drag-and-drop and deleted directly from the list, and Appearance (fonts, theme colors, icons, project/label colors) is a proper sub-page instead of a collapsible section.\n- The tasks-file path and icon-name fields now validate input inline instead of silently falling back.\n\n### Changed\n- `minAppVersion` raised from 1.7.2 to 1.13.0 — required for the declarative settings API. Users on older Obsidian versions keep their installed plugin version but won\'t receive this update until they update Obsidian.\n- Adding a sector now creates a placeholder entry (`#new-sector`) to edit in place, replacing the separate add-sector form.\n\n## 1.2.3\n\n### Internal\n- Fixed the root cause of the type-safety warnings still reported by Obsidian\'s review of 1.2.2: `tsconfig.json` declared `lib: ES5/ES6/ES7`, so under the reviewer\'s environment `padStart`, `Object.entries`, `flatMap`, and `Promise.finally` resolved as error-typed values (locally this was masked by `@types/node` pulling in newer lib definitions). The lib is now `ES2020`, matching the compile target and Obsidian 1.7.2\'s runtime. No code changes; the bundle is unchanged.\n- Replaced the deprecated `builtin-modules` dev dependency with Node\'s built-in `builtinModules` (from `node:module`) in the esbuild config, per Obsidian\'s review recommendation. Build output is unchanged.\n\n## 1.2.2\n\n### Internal\n- Type-safety cleanup for Obsidian\'s plugin review: the entire `src/` codebase now uses real TypeScript types (central `Task`/`RepeatRule`/`SectorConfig`/`BelkiSettings`/`ReviewSession` interfaces, typed class fields and method signatures, a typed minimal `TasksApiV1` interface for the Tasks plugin API). This eliminates all ~3,400 advisory `no-unsafe-*`/`no-explicit-any` warnings from the review report; the compiled `main.js` behaves identically.\n- Replaced transpiler-artifact `let _a` optional-chaining temps with native optional chaining.\n\n## 1.2.1\n\n### Fixed\n- Cleared the blocking error from Obsidian\'s plugin review: `Workspace.revealLeaf` is only supported since Obsidian 1.7.2, so `minAppVersion` is raised from 1.6.6 to 1.7.2 (revealLeaf is used to open the Today sidebar).\n\n### Internal\n- Addressed the actionable lint findings from Obsidian\'s review: `document.createElement`/`createEl("span")` → `createSpan`/`createDiv` helpers, `var` → `const`/`let`, removed unnecessary regex escapes, added the `u` flag to emoji character classes, and removed an empty catch block.\n- Added ESLint (with `eslint-plugin-obsidianmd` + `typescript-eslint`) as a dev dependency and a `lint` script, and wired it into CI so genuine review-blocking issues surface before submission. The remaining type-safety warnings on the intentionally loosely-typed reconstructed code are advisory (non-blocking), matching how Obsidian\'s review reports them.\n\n## 1.2.0\n\n### New\n- **"Open search"** command — opens the board (activating it if needed) and jumps straight to the search overlay. Assign it a hotkey under Obsidian\'s Settings → Hotkeys.\n- **"Search excludes completed tasks"** setting (off by default): when on, completed tasks are hidden from search results everywhere search runs.\n\n### Internal\n- Completed Phases 1-4 of the source-based build migration: `main.js` is now generated from real TypeScript source (`src/`) via `tsc` + esbuild, CI runs the build and fails on drift between source and the committed bundle, and releases attest build provenance for the published assets. See prior PRs (#21-24) for details.\n\n## 1.1.1\n\n### Fixed\n- Folder creation no longer logs a "Could not create folder. Error: Folder already exists." warning (and no longer aborts file setup) when a parent folder already exists but Obsidian\'s lookup doesn\'t immediately see it — the "already exists" case is now treated as success.\n\n## 1.1.0\n\n### New\n- **"Clean up completed tasks now"** command — runs the auto-delete cleanup on demand and reports the result, including why nothing was removed (e.g. completed tasks without a `✅` date, which are never deleted).\n- **Tasks-file path warning** in settings: a note appears under the "Tasks file" field when the path points to a folder or to a file that doesn\'t exist yet.\n\n## 1.0.0\n\nFirst stable release. The Time Sector workflow is complete and the file-writing\ncore is covered by tests — see the earlier entries for the full feature history.\n\n### Changed\n- Added `authorUrl` to the manifest.\n- Removed the misleading collapse chevron from the sidebar\'s "Review" heading.\n- The Today sidebar\'s "Due tomorrow" section can now be collapsed by clicking its header.\n\n## 0.27.0\n\n### Changed\n- **Auto-cleanup safety net:** completed tasks removed by the auto-delete cleanup are now appended to an archive note (`<tasks file> (archive).md`) before deletion; if the archive can\'t be written, nothing is deleted.\n\n### Internal\n- Added a test suite (`node --test`) covering the task-line parse/serialize round-trip, recurrence handling, and tag/label helpers, plus a CI workflow that runs it on every push and pull request.\n\n## 0.26.0\n\n### New\n- **Open board** button in the Today sidebar header — jump to the full task board without going through the ribbon or command palette.\n\n### Docs\n- Added this changelog.\n\n## 0.25.0\n\n### New\n- **Due tomorrow** section in the Today sidebar, below Overdue and Due today.\n- **Tab badge** on the Today sidebar showing the count of overdue + due-today tasks.\n- **Right-click due dates:** right-click any open task row (board or Today sidebar) to set the due date to Today / Tomorrow / Next week or clear it, without opening the Tasks modal.\n\n## 0.24.0\n\n### Changed\n- Enlarged the Today sidebar entries by ~10% (font sizes, checkbox, spacing).\n\n## 0.23.0\n\n### Changed\n- Removed the "fork of belki" attribution from the manifest author and user-facing strings; the README keeps a "Based on belki" credit. (0.22.1 was rolled into this release.)\n\n## 0.22.0\n\n### New\n- **Today sidebar:** the "Open Today sidebar" command opens a compact panel in the right sidebar listing overdue and due-today tasks, with priority-colored complete buttons, click-to-edit, and Inbox quick-add. Updates live with the tasks file.\n\n### Changed\n- Grouped all cosmetic settings (fonts, theme colors, sidebar icons, project/label colors) into a collapsible "Appearance" section.\n- Removed the unused "Task Description Font" option.\n\n## 0.21.0\n\n### New\n- **Auto-delete completed tasks:** optional cleanup that removes completed tasks from the file N days after their completion date (settings, default off).\n- **Review reminders:** the Weekly and Monthly Review buttons show a dot until a review of that kind has been completed in the current ISO week / calendar month.\n\n### Removed\n- The sector rollover feature from 0.20.0.\n\n## 0.20.0\n\n### New\n- **Sector rollover** command (later removed in 0.21.0).\n\n## 0.19.0\n\n### New\n- **Quick add task (Inbox)** command for capturing tasks straight into the Inbox via a hotkey, without opening the board.\n\n### Infrastructure\n- GitHub Actions workflow to publish releases with `main.js`, `manifest.json`, and `styles.css` attached as assets.\n';
@@ -14810,6 +14959,7 @@ var TaskEditModal = class extends import_obsidian12.Modal {
     this.done(result);
   }
   onOpen() {
+    var _a;
     const { contentEl, options } = this;
     const task = options.task;
     contentEl.empty();
@@ -14825,7 +14975,7 @@ var TaskEditModal = class extends import_obsidian12.Modal {
     };
     const titleField = field("Title");
     const title = titleField.wrap.createEl("input", { attr: { id: titleField.id, type: "text", autocomplete: "off" } });
-    title.value = (task == null ? void 0 : task.title) || options.initialTitle || "";
+    title.value = ((_a = task || options.draft) == null ? void 0 : _a.title) || "";
     const error = form.createDiv({ cls: "belki-editor-error" });
     error.hide();
     let result;
@@ -14862,7 +15012,7 @@ var TaskEditModal = class extends import_obsidian12.Modal {
   renderTaskFields(form, field, title) {
     var _a, _b;
     const { options } = this;
-    const task = options.task;
+    const task = options.task || options.draft;
     const row = form.createDiv({ cls: "belki-editor-row" });
     const inRow = (label) => {
       const id = `belki-editor-${++fieldCounter}`;
@@ -14874,7 +15024,7 @@ var TaskEditModal = class extends import_obsidian12.Modal {
     const sector = sectorField.wrap.createEl("select", { cls: "dropdown", attr: { id: sectorField.id } });
     sector.createEl("option", { text: "Inbox", value: "" });
     for (const s of options.sectors) sector.createEl("option", { text: s.label, value: s.tag });
-    const currentSector = task ? task.project || "" : options.sector || "";
+    const currentSector = options.task ? options.task.project || "" : options.sector || "";
     if (currentSector && !options.sectors.some((s) => s.tag.toLowerCase() === currentSector.toLowerCase())) {
       sector.createEl("option", { text: `#${currentSector}`, value: currentSector });
     }
@@ -14887,7 +15037,7 @@ var TaskEditModal = class extends import_obsidian12.Modal {
     const dueField = field("Due date");
     const dueRow = dueField.wrap.createDiv({ cls: "belki-editor-inline" });
     const due = dueRow.createEl("input", { attr: { id: dueField.id, type: "date" } });
-    due.value = (task == null ? void 0 : task.due) || options.initialDue || "";
+    due.value = (task == null ? void 0 : task.due) || "";
     for (const [label, value] of [["Today", todayIso()], ["Tomorrow", addDaysIso(1)], ["Next week", addDaysIso(7)], ["None", ""]]) {
       const quick = dueRow.createEl("button", { cls: "belki-editor-chip", text: label, attr: { type: "button" } });
       quick.addEventListener("click", () => {
@@ -14900,12 +15050,20 @@ var TaskEditModal = class extends import_obsidian12.Modal {
     const chips = labelsField.wrap.createDiv({ cls: "belki-editor-labels" });
     const labelInput = labelsField.wrap.createEl("input", { attr: { id: labelsField.id, type: "text", placeholder: "Type a label, then press enter", autocomplete: "off" } });
     const suggestions = labelsField.wrap.createDiv({ cls: "belki-editor-suggestions" });
+    const labelError = labelsField.wrap.createDiv({ cls: "belki-editor-error" });
+    labelError.hide();
     const addLabel = (raw) => {
       const name = normalizeLabelName(raw);
-      if (!name || !/^[A-Za-z0-9_\-/À-ɏ]+$/.test(name)) return;
+      const valid = /^[\p{L}\p{N}_\-/]+$/u.test(name);
+      labelError.toggle(!valid);
+      if (!valid) {
+        labelError.setText("A label can contain letters, numbers, - _ and /.");
+        return false;
+      }
       labels = dedupeLabels([...labels, name]);
       labelInput.value = "";
       renderLabels();
+      return true;
     };
     const renderLabels = () => {
       chips.empty();
@@ -14943,7 +15101,6 @@ var TaskEditModal = class extends import_obsidian12.Modal {
     const original = task == null ? void 0 : task.repeat;
     let touched = false;
     const recurrence = formFromRule(original, task == null ? void 0 : task.due);
-    if (isCustomRule(original)) recurrence.frequency = "yearly";
     const repeatField = field("Repeat");
     const repeatRow = repeatField.wrap.createDiv({ cls: "belki-editor-inline" });
     const frequency = repeatRow.createEl("select", { cls: "dropdown", attr: { id: repeatField.id } });
@@ -15006,8 +15163,9 @@ var TaskEditModal = class extends import_obsidian12.Modal {
     const currentRule = () => touched ? ruleFromForm(recurrence) : original;
     const renderNote = () => {
       const rule = currentRule();
-      note.setText(rule ? `Written as: 🔁 ${serializeTasksRecurrence(rule)}` : "");
-      note.toggle(Boolean(rule));
+      const kept = !touched && !rule ? task == null ? void 0 : task.repeatRaw : "";
+      note.setText(rule ? `Written as: 🔁 ${serializeTasksRecurrence(rule)}` : kept ? `🔁 ${kept} isn't a supported rule. It stays in the file, but the task won't repeat.` : "");
+      note.toggle(Boolean(rule || kept));
     };
     frequency.addEventListener("change", () => {
       recurrence.frequency = frequency.value;
@@ -15019,14 +15177,15 @@ var TaskEditModal = class extends import_obsidian12.Modal {
       const text2 = title.value.replace(/\s+/g, " ").trim();
       if (!text2) return "Enter a title.";
       if (due.value && !isIsoDate(due.value)) return "The due date isn't a valid date.";
-      if (labelInput.value.trim()) addLabel(labelInput.value);
+      if (labelInput.value.trim() && !addLabel(labelInput.value)) return "Check the label.";
       return {
         title: text2,
         project: sector.value || void 0,
         due: due.value || void 0,
         priority: priority.value,
         labels,
-        repeat: currentRule()
+        repeat: currentRule(),
+        repeatRaw: touched ? void 0 : task == null ? void 0 : task.repeatRaw
       };
     };
   }
@@ -15135,6 +15294,7 @@ function linkedNoteNames(title) {
 }
 function titleAsLink(title, noteName) {
   const trimmed = (title || "").trim();
+  if (/\[\[[^\]]+\]\]|\]\(|https?:\/\/|\bwww\./.test(trimmed)) return `${trimmed} [[${noteName}]]`;
   if (trimmed === noteName || /[[\]|]/.test(trimmed)) return `[[${noteName}]]`;
   return `[[${noteName}|${trimmed}]]`;
 }
@@ -15247,8 +15407,7 @@ var TaskStore = class {
     if (!past.length) return 0;
     const archived = await this.archiveCompletedTasks(past, `Planning archived ${todayIso()}`);
     if (!archived) return 0;
-    await this.deleteManyTasks(past.map((t) => t.id));
-    return past.length;
+    return await this.deleteManyTasks(past.map((t) => t.id)) ? past.length : 0;
   }
   /** Planning entries already moved to the archive note, for looking back at past years. */
   async readArchivedPlanning() {
@@ -15295,7 +15454,9 @@ var TaskStore = class {
     };
   }
   async load() {
-    const file = await this.ensureFile(this.filePath);
+    const found = this.app.vault.getAbstractFileByPath(this.filePath);
+    const file = found instanceof import_obsidian13.TFile ? found : null;
+    if (found && !file) this.warnWrongType(this.filePath, found);
     if (!file) {
       this.tasks = [];
       this.fileModel = { blocks: [] };
@@ -15320,12 +15481,15 @@ var TaskStore = class {
     const blocks = [];
     const tasks = [];
     let order = 0;
+    const seenIds = /* @__PURE__ */ new Set();
     this.idsNotInFile = /* @__PURE__ */ new Set();
     for (const line of lines) {
       if (isTaskLine(line) && hasTaskMarker(line)) {
         const freshId = createId();
         const parsed = parseTaskLine(line, freshId, order);
         if (parsed) {
+          if (seenIds.has(parsed.task.id)) parsed.task.id = freshId;
+          seenIds.add(parsed.task.id);
           if (parsed.task.id === freshId) this.idsNotInFile.add(freshId);
           parsed.task.sourcePath = this.filePath;
           tasks.push(parsed.task);
@@ -15338,9 +15502,10 @@ var TaskStore = class {
     }
     return { blocks, tasks };
   }
+  /** Returns false when the task wasn't saved. */
   async createTask(input) {
     const title = input.title.trim();
-    if (!title) return;
+    if (!title) return false;
     const task = {
       id: createId(),
       title,
@@ -15361,13 +15526,17 @@ var TaskStore = class {
     };
     this.tasks.push(task);
     this.insertTaskBlock(task);
-    await this.save();
+    return this.save();
   }
   /** Opens the task editor for a new task; sector "" or undefined means Inbox. */
   async createTaskInEditor(sector, initial) {
-    const edit = await openTaskEditor(this.app, { sector: sector || "", sectors: this.settings.sectors, knownLabels: this.knownLabels(), initialTitle: initial == null ? void 0 : initial.title, initialDue: initial == null ? void 0 : initial.due });
-    if (!edit) return;
-    await this.createTask(edit);
+    let draft = initial;
+    for (; ; ) {
+      const edit = await openTaskEditor(this.app, { sector: sector || "", sectors: this.settings.sectors, knownLabels: this.knownLabels(), draft });
+      if (!edit || await this.createTask(edit)) return;
+      draft = edit;
+      sector = edit.project;
+    }
   }
   /**
    * Quick capture: turns typed text into a task without a dialog. The
@@ -15396,13 +15565,13 @@ var TaskStore = class {
       line = ensureSectorInLine(line, sector);
       const parsed = parseTaskLine(line, createId(), this.tasks.length);
       if (!parsed) continue;
-      const task = { ...parsed.task, created: parsed.task.created || todayIso(), sourcePath: this.filePath };
+      const id = this.tasks.some((t) => t.id === parsed.task.id) ? createId() : parsed.task.id;
+      const task = { ...parsed.task, id, created: parsed.task.created || todayIso(), sourcePath: this.filePath };
       this.tasks.push(task);
       this.insertTaskBlock(task);
       created.push(task);
     }
-    if (!created.length) return 0;
-    await this.save();
+    if (!created.length || !await this.save()) return 0;
     return created.filter((task) => this.tasks.some((t) => t.id === task.id)).length;
   }
   /** Opens the editor for a task or planning entry and saves what it returns. */
@@ -15433,17 +15602,20 @@ var TaskStore = class {
       new import_obsidian13.Notice("This entry changed in the file in the meantime. Open it again to edit it.");
       return;
     }
-    const edit = await openTaskEditor(this.app, {
-      task: cloneTask(current),
-      planning: current.planning === true,
-      sectors: this.settings.sectors,
-      knownLabels: this.knownLabels()
-    });
-    if (!edit) return;
-    if (current.planning) {
-      await this.updateTask(id, { title: edit.title, due: edit.due, start: edit.start, milestone: edit.milestone === true, precision: edit.precision || void 0 });
-    } else {
-      await this.updateTask(id, { title: edit.title, project: edit.project, due: edit.due, priority: edit.priority, labels: edit.labels, repeat: edit.repeat });
+    let draft = cloneTask(current);
+    for (; ; ) {
+      const edit = await openTaskEditor(this.app, {
+        task: draft,
+        planning: current.planning === true,
+        sectors: this.settings.sectors,
+        knownLabels: this.knownLabels()
+      });
+      if (!edit) return;
+      const patch = current.planning ? { title: edit.title, due: edit.due, start: edit.start, milestone: edit.milestone === true, precision: edit.precision || void 0 } : { title: edit.title, project: edit.project, due: edit.due, priority: edit.priority, labels: edit.labels, repeat: edit.repeat, repeatRaw: edit.repeatRaw };
+      const target = this.findCurrent(current);
+      if (target && await this.updateTask(target.id, patch)) return;
+      if (!target) new import_obsidian13.Notice("This task is no longer in the tasks file, so your changes couldn't be saved.");
+      draft = { ...draft, ...patch };
     }
   }
   /** Labels to suggest in the editor: the saved registry plus every label in use. */
@@ -15451,14 +15623,14 @@ var TaskStore = class {
     return dedupeLabels([...this.settings.labelRegistry || [], ...this.tasks.flatMap((t) => t.labels)]).sort();
   }
   async updateTask(id, patch, options) {
-    await this.updateEachTask(/* @__PURE__ */ new Map([[id, patch]]), options);
+    return this.updateEachTask(/* @__PURE__ */ new Map([[id, patch]]), options);
   }
   async updateManyTasks(ids, patch) {
     await this.updateEachTask(new Map(ids.map((id) => [id, patch])));
   }
   /** Applies a separate patch per task (e.g. snoozing each from its own date) in one save. */
   async updateEachTask(patches, options) {
-    if (patches.size === 0) return;
+    if (patches.size === 0) return false;
     const postponed = (options == null ? void 0 : options.notPostponing) ? [] : this.tasks.filter((t) => patches.has(t.id) && isPostponement(t, patches.get(t.id) || {})).map((t) => {
       var _a;
       return { id: t.id, due: (_a = patches.get(t.id)) == null ? void 0 : _a.due };
@@ -15481,13 +15653,14 @@ var TaskStore = class {
         sourcePath: this.filePath
       };
     });
-    if (!changed) return;
-    await this.save();
+    if (!changed) return false;
+    if (!await this.save()) return false;
     const applied = postponed.map((p) => this.tasks.find((t) => t.id === p.id && t.due === p.due)).filter((t) => Boolean(t));
     if (applied.length && this.onPostpone) this.onPostpone(applied);
+    return true;
   }
   async toggleComplete(id) {
-    var _a;
+    var _a, _b;
     const task = this.tasks.find((t) => t.id === id);
     if (!task) return;
     if (task.completed) {
@@ -15502,27 +15675,30 @@ var TaskStore = class {
       const nextDue = nextOccurrence(task.repeat, fromDate);
       const occurrences = [...task.completedOccurrences || [], today];
       if (isRepeatEnded(task.repeat, occurrences.length, nextDue)) {
-        await this.updateTask(id, {
+        const saved = await this.updateTask(id, {
           completedOccurrences: occurrences,
           repeat: void 0,
           completed: true,
           completedDate: today
         });
-        this.showUndoNotice("Task completed.", () => this.undoLastCompletion());
+        if (saved) this.showUndoNotice("Task completed.", () => this.undoLastCompletion());
       } else {
         const shift = task.due ? daysBetweenIso(task.due, nextDue) : 0;
-        await this.updateTask(id, {
+        const saved = await this.updateTask(id, {
           completedOccurrences: occurrences,
           due: nextDue,
           scheduled: task.scheduled && shift ? shiftIsoDate(task.scheduled, shift) : task.scheduled,
           start: task.start && shift ? shiftIsoDate(task.start, shift) : task.start
         });
+        if (!saved) return;
+        this.lastCompletion.repeatDay = today;
+        (_b = this.onRepeatDone) == null ? void 0 : _b.call(this, today, 1);
         this.showUndoNotice(`Recurring task rescheduled to ${formatDueDateChip(nextDue)}.`, () => this.undoLastCompletion());
       }
       return;
     }
-    await this.updateTask(id, { completed: true, completedDate: todayIso() });
-    this.showUndoNotice("Task completed.", () => this.undoLastCompletion());
+    if (!await this.updateTask(id, { completed: true, completedDate: todayIso() })) return;
+    this.showUndoNotice(task.repeatRaw ? `Task completed. Its repeat rule "${task.repeatRaw}" isn't supported, so there is no next date.` : "Task completed.", () => this.undoLastCompletion());
   }
   /**
    * "Skip this time" for a recurring task: moves it to its next occurrence
@@ -15544,12 +15720,12 @@ var TaskStore = class {
     }
     const shift = task.due ? daysBetweenIso(task.due, nextDue) : 0;
     const previous = { due: task.due, scheduled: task.scheduled, start: task.start };
-    await this.updateTask(id, {
+    const saved = await this.updateTask(id, {
       due: nextDue,
       scheduled: task.scheduled && shift ? shiftIsoDate(task.scheduled, shift) : task.scheduled,
       start: task.start && shift ? shiftIsoDate(task.start, shift) : task.start
     }, { notPostponing: true });
-    this.showUndoNotice(`Skipped. Next time: ${formatDueDateChip(nextDue)}.`, () => this.updateTask(id, previous, { notPostponing: true }));
+    if (saved) this.showUndoNotice(`Skipped. Next time: ${formatDueDateChip(nextDue)}.`, () => this.updateTask(id, previous, { notPostponing: true }));
   }
   /** Toast after a completion or deletion, with an inline action to take it back. */
   showUndoNotice(message, undo) {
@@ -15567,6 +15743,7 @@ var TaskStore = class {
   }
   /** Restores the task state captured before the most recent completion. */
   async undoLastCompletion() {
+    var _a;
     const last = this.lastCompletion;
     if (!last) {
       new import_obsidian13.Notice("Nothing to undo.");
@@ -15577,7 +15754,11 @@ var TaskStore = class {
       new import_obsidian13.Notice("The completed task is no longer in the tasks file.");
       return false;
     }
-    await this.updateTask(last.id, last.patch);
+    if (!await this.updateTask(last.id, last.patch)) {
+      this.lastCompletion = last;
+      return false;
+    }
+    if (last.repeatDay) (_a = this.onRepeatDone) == null ? void 0 : _a.call(this, last.repeatDay, -1);
     new import_obsidian13.Notice(`Restored "${last.title}".`);
     return true;
   }
@@ -15588,8 +15769,7 @@ var TaskStore = class {
   /** Deletes one or more tasks and offers Undo, which puts all of them back where they were. */
   async deleteTasksWithUndo(ids) {
     const snapshots = ids.map((id) => snapshotDeletion(this.fileModel.blocks, this.tasks, id)).filter((s) => s !== null);
-    await this.deleteManyTasks(ids);
-    if (!snapshots.length) return;
+    if (!await this.deleteManyTasks(ids) || !snapshots.length) return;
     this.lastDeletion = snapshots;
     const message = snapshots.length === 1 ? `Deleted "${snapshots[0].task.title}".` : `Deleted ${snapshots.length} tasks.`;
     this.showUndoNotice(message, () => this.undoLastDeletion());
@@ -15606,7 +15786,11 @@ var TaskStore = class {
     const restored = restoreDeletedTasks(this.fileModel.blocks, this.tasks, snapshots);
     this.fileModel.blocks = restored.blocks;
     this.tasks = restored.tasks;
-    await this.save();
+    if (!await this.save()) {
+      this.lastDeletion = snapshots;
+      this.showUndoNotice("Not restored yet.", () => this.undoLastDeletion());
+      return false;
+    }
     new import_obsidian13.Notice(snapshots.length === 1 ? `Restored "${snapshots[0].task.title}".` : `Restored ${snapshots.length} tasks.`);
     return true;
   }
@@ -15618,7 +15802,9 @@ var TaskStore = class {
     if (!tasks.length) return false;
     const file = await this.ensureFile(this.archiveFilePath);
     if (!file) return false;
-    const lines = tasks.map((t) => serializeTaskLine(t));
+    const archived = new Set((await this.app.vault.read(file)).split(/\r?\n/));
+    const lines = tasks.map((t) => serializeTaskLine({ ...t, indent: void 0 })).filter((line) => !archived.has(line));
+    if (!lines.length) return true;
     const block = `
 
 ## ${heading}
@@ -15632,14 +15818,15 @@ ${lines.join("\n")}
       return false;
     }
   }
+  /** Returns false when the tasks are still in the file. */
   async deleteManyTasks(ids) {
     const idSet = new Set(ids);
-    if (!this.tasks.some((t) => idSet.has(t.id))) return;
+    if (!this.tasks.some((t) => idSet.has(t.id))) return false;
     this.tasks = this.tasks.filter((t) => !idSet.has(t.id)).map((t, index) => ({ ...t, order: index }));
     this.fileModel.blocks = this.fileModel.blocks.filter(
       (b) => b.type !== "task" || !idSet.has(b.taskId)
     );
-    await this.save();
+    return this.save();
   }
   /** Move all tasks of one sector to another (UI "rename project"). */
   /** How many tasks (open and completed) carry this sector tag — the ones a rename rewrites. */
@@ -15650,6 +15837,7 @@ ${lines.join("\n")}
       return Boolean(current) && current.toLowerCase() === lower;
     }).length;
   }
+  /** Returns false when the file wasn't changed. */
   async renameProject(oldName, newName) {
     const oldLower = (oldName || "").trim().toLowerCase();
     const newTag = (newName || "").trim();
@@ -15657,7 +15845,7 @@ ${lines.join("\n")}
       const current = normalizeTaskProject(task.project);
       return current && current.toLowerCase() === oldLower ? { ...task, project: newTag } : task;
     });
-    await this.save();
+    return this.save();
   }
   async rescheduleOverdueToToday() {
     const today = todayIso();
@@ -15683,16 +15871,17 @@ ${lines.join("\n")}
     return 0;
   }
   // --- Persistence ---------------------------------------------------------
+  /** Writes the file. False when nothing was written (the notice says why). */
   async save() {
     if (!this.loaded) {
       new import_obsidian13.Notice("The tasks file is still loading. Please try again in a moment.");
       await this.load();
-      return;
+      return false;
     }
     const file = await this.ensureFile(this.filePath);
     if (!file) {
       new import_obsidian13.Notice("Could not write the tasks file. Check its path in the settings.");
-      return;
+      return false;
     }
     const tasksById = new Map(this.tasks.map((t) => [t.id, t]));
     const out = [];
@@ -15709,7 +15898,8 @@ ${lines.join("\n")}
     let conflict = false;
     try {
       await this.app.vault.process(file, (diskContent) => {
-        if (this.lastKnownDiskContent !== null && diskContent !== this.lastKnownDiskContent) {
+        var _a;
+        if (diskContent !== ((_a = this.lastKnownDiskContent) != null ? _a : "")) {
           conflict = true;
           return diskContent;
         }
@@ -15721,22 +15911,25 @@ ${lines.join("\n")}
     if (conflict) {
       new import_obsidian13.Notice("Tasks file changed on disk (sync or external edit). Reloaded the latest version — your last action was not applied, please retry.");
       await this.load();
-      return;
+      return false;
     }
     this.lastKnownDiskContent = content;
     const reparsed = this.parseContent(content);
     this.fileModel = { blocks: reparsed.blocks };
     this.tasks = reparsed.tasks;
     this.notify();
+    return true;
   }
   notify() {
     for (const listener of this.listeners) listener();
   }
-  /** The note a task's title links to, if it exists. */
+  /** The first note a task's title links to that exists. */
   linkedNote(task) {
-    const name = linkedNoteName(task.title);
-    if (!name) return null;
-    return this.app.metadataCache.getFirstLinkpathDest(name, this.filePath);
+    for (const name of linkedNoteNames(task.title)) {
+      const file = this.app.metadataCache.getFirstLinkpathDest(name, this.filePath);
+      if (file) return file;
+    }
+    return null;
   }
   /** Open tasks whose title links to the note at `path` (for "Linked to this note"). */
   tasksLinkingTo(path) {
@@ -16140,6 +16333,13 @@ var BelkiPlugin = class extends import_obsidian16.Plugin {
     this.calendar = new CalendarService(this.app, this.settings, `${this.manifest.dir}/calendar-cache.json`);
     this.store.subscribe(() => this.syncWaitingSince());
     this.store.onPostpone = (tasks) => this.recordPostponements(tasks);
+    this.store.onRepeatDone = (day2, delta) => {
+      const oldest = addDaysIso(-60);
+      const done = Object.fromEntries(Object.entries(this.settings.repeatDone).filter(([d]) => d >= oldest));
+      done[day2] = Math.max(0, (done[day2] || 0) + delta);
+      this.settings.repeatDone = done;
+      void this.saveSettings();
+    };
     this.registerView(
       VIEW_TYPE_BELKI,
       (leaf) => new TaskBoardView(leaf, this.store, this.settings, () => this.saveSettings(), this.calendar)
@@ -16168,7 +16368,16 @@ var BelkiPlugin = class extends import_obsidian16.Plugin {
       void this.showReleaseNotesIfUpdated(!hadSettings);
       void this.calendar.loadCache().then(() => this.calendar.refresh());
     });
+    let day = todayIso();
     this.registerInterval(window.setInterval(() => {
+      if (todayIso() !== day) {
+        day = todayIso();
+        this.refreshBelkiViews();
+      } else {
+        for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_BELKI)) {
+          if (leaf.view instanceof TaskBoardView) leaf.view.updateNowLine();
+        }
+      }
       if (this.calendar.refreshDue(this.settings.calendarRefreshMinutes)) void this.calendar.refresh();
     }, 6e4));
     this.addCommand({
@@ -16292,7 +16501,9 @@ var BelkiPlugin = class extends import_obsidian16.Plugin {
     );
     this.registerEvent(
       this.app.vault.on("rename", (file, oldPath) => {
-        if (this.store.isTaskStorageFile(oldPath) || this.store.isTaskStorageFile(file.path)) {
+        if (this.store.isTaskStorageFile(oldPath)) {
+          void this.followTasksFile(file.path);
+        } else if (this.store.isTaskStorageFile(file.path)) {
           this.scheduleReload();
         }
       })
@@ -16407,6 +16618,7 @@ var BelkiPlugin = class extends import_obsidian16.Plugin {
       waitingSince: normalizeWaitingSince(saved == null ? void 0 : saved.waitingSince),
       waitingHighlightDays: normalizeWaitingHighlightDays(saved == null ? void 0 : saved.waitingHighlightDays),
       sectorSince: normalizeSectorSince(saved == null ? void 0 : saved.sectorSince),
+      repeatDone: normalizePostponeCounts(saved == null ? void 0 : saved.repeatDone),
       postponeAsk: normalizePostponeAsk(saved == null ? void 0 : saved.postponeAsk),
       postponeCounts: normalizePostponeCounts(saved == null ? void 0 : saved.postponeCounts),
       weeklyIntentionEnabled: (saved == null ? void 0 : saved.weeklyIntentionEnabled) !== false,
@@ -16501,6 +16713,19 @@ var BelkiPlugin = class extends import_obsidian16.Plugin {
       console.error(error);
     }
   }
+  /** The tasks file was moved or renamed in Obsidian: use the new path, and take its archive note along. */
+  async followTasksFile(newPath) {
+    const oldArchive = this.store.archiveFilePath;
+    this.settings.tasksFilePath = newPath;
+    await this.saveSettings();
+    this.scheduleReload();
+    window.setTimeout(() => {
+      const archive = this.app.vault.getFileByPath(oldArchive);
+      const target = this.store.archiveFilePath;
+      if (!archive || this.store.filePath !== newPath || this.app.vault.getAbstractFileByPath(target)) return;
+      void this.app.fileManager.renameFile(archive, target).catch((error) => console.warn("[belki] Could not move the archive note.", error));
+    }, 1e3);
+  }
   async pruneCompletedTasks(manual = false) {
     const days = this.settings.autoDeleteCompletedAfterDays;
     if (!Number.isInteger(days) || days <= 0) {
@@ -16525,7 +16750,7 @@ var BelkiPlugin = class extends import_obsidian16.Plugin {
       new import_obsidian16.Notice("Could not write the archive file, so completed tasks were kept.");
       return;
     }
-    await this.store.deleteManyTasks(tasks.map((t) => t.id));
+    if (!await this.store.deleteManyTasks(tasks.map((t) => t.id))) return;
     this.refreshBelkiViews();
     new import_obsidian16.Notice(`Archived and removed ${tasks.length} completed task${tasks.length === 1 ? "" : "s"} older than ${days} days.`);
   }
@@ -16638,6 +16863,7 @@ var __testables = {
   taskDueForEvent,
   layoutLanes,
   planAbsence,
+  firstDayInYear,
   repairDotlessI,
   hasTaskMarker,
   isPostponement,

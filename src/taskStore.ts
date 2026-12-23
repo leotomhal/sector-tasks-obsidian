@@ -7,7 +7,7 @@ import { normalizeTaskProject } from "./projects";
 import { isRepeatEnded, nextOccurrence } from "./repeatUtils";
 import { isPostponement } from "./postpone";
 import { extractDateWords } from "./dateWords";
-import { fillNoteTemplate, linkedNoteName, linkedNoteNames, noteNameFromTitle, titleAsLink } from "./notes";
+import { fillNoteTemplate, linkedNoteNames, noteNameFromTitle, titleAsLink } from "./notes";
 import { INBOX_SECTOR, PLANNING_HEADING, PLANNING_PRECISIONS, periodStart, SECTOR_TAGS, ensureSectorInLine, ensureTaskMarker, hasTaskMarker, isTaskLine, parseTaskLine, serializeTaskLine } from "./tasksFormat";
 
 export class TaskStore {
@@ -19,7 +19,9 @@ export class TaskStore {
   warnedStorageIssues: Set<string>;
   writing: boolean;
   lastKnownDiskContent: string | null;
-  lastCompletion: { id: string; title: string; patch: Partial<Task> } | null;
+  lastCompletion: { id: string; title: string; patch: Partial<Task>; repeatDay?: string } | null;
+  /** A repeating task was checked off (+1) or that was undone (-1), on that day. */
+  onRepeatDone?: (day: string, delta: number) => void;
   /** Tasks whose line has no 🆔 yet, so their id only lives until the file is read again. */
   idsNotInFile: Set<string> = new Set();
   /** False until the tasks file was read once; saving before that would replace it with an empty list. */
@@ -127,8 +129,7 @@ export class TaskStore {
     if (!past.length) return 0;
     const archived = await this.archiveCompletedTasks(past, `Planning archived ${todayIso()}`);
     if (!archived) return 0;
-    await this.deleteManyTasks(past.map((t) => t.id));
-    return past.length;
+    return (await this.deleteManyTasks(past.map((t) => t.id))) ? past.length : 0;
   }
   /** Planning entries already moved to the archive note, for looking back at past years. */
   async readArchivedPlanning(): Promise<Task[]> {
@@ -174,7 +175,11 @@ export class TaskStore {
     };
   }
   async load() {
-    const file = await this.ensureFile(this.filePath);
+    // Reading never creates the file; the first save does. Otherwise a moved
+    // file or a half-typed path would leave empty files behind.
+    const found = this.app.vault.getAbstractFileByPath(this.filePath);
+    const file = found instanceof TFile ? found : null;
+    if (found && !file) this.warnWrongType(this.filePath, found);
     if (!file) {
       this.tasks = [];
       this.fileModel = { blocks: [] };
@@ -200,6 +205,7 @@ export class TaskStore {
     const blocks: FileBlock[] = [];
     const tasks: Task[] = [];
     let order = 0;
+    const seenIds = new Set<string>();
     this.idsNotInFile = new Set();
     for (const line of lines) {
       if (isTaskLine(line) && hasTaskMarker(line)) {
@@ -207,6 +213,10 @@ export class TaskStore {
         const parsed = parseTaskLine(line, freshId, order);
         if (parsed) {
           // A line without 🆔 gets a new id on every read until it's saved once.
+          // A copied line repeats the original's 🆔: the copy gets its own, or
+          // saving would write one task over the other.
+          if (seenIds.has(parsed.task.id)) parsed.task.id = freshId;
+          seenIds.add(parsed.task.id);
           if (parsed.task.id === freshId) this.idsNotInFile.add(freshId);
           parsed.task.sourcePath = this.filePath;
           tasks.push(parsed.task);
@@ -219,9 +229,10 @@ export class TaskStore {
     }
     return { blocks, tasks };
   }
-  async createTask(input: Partial<Task> & { title: string }) {
+  /** Returns false when the task wasn't saved. */
+  async createTask(input: Partial<Task> & { title: string }): Promise<boolean> {
     const title = input.title.trim();
-    if (!title) return;
+    if (!title) return false;
     const task = {
       id: createId(),
       title,
@@ -242,13 +253,18 @@ export class TaskStore {
     };
     this.tasks.push(task);
     this.insertTaskBlock(task);
-    await this.save();
+    return this.save();
   }
   /** Opens the task editor for a new task; sector "" or undefined means Inbox. */
   async createTaskInEditor(sector?: string, initial?: { title?: string; due?: string }) {
-    const edit = await openTaskEditor(this.app, { sector: sector || "", sectors: this.settings.sectors, knownLabels: this.knownLabels(), initialTitle: initial?.title, initialDue: initial?.due });
-    if (!edit) return;
-    await this.createTask(edit);
+    let draft: Partial<Task> | undefined = initial;
+    for (;;) {
+      const edit = await openTaskEditor(this.app, { sector: sector || "", sectors: this.settings.sectors, knownLabels: this.knownLabels(), draft });
+      if (!edit || await this.createTask(edit)) return;
+      // Not saved (e.g. sync changed the file): open again with what was entered.
+      draft = edit;
+      sector = edit.project;
+    }
   }
   /**
    * Quick capture: turns typed text into a task without a dialog. The
@@ -278,13 +294,14 @@ export class TaskStore {
       line = ensureSectorInLine(line, sector);
       const parsed = parseTaskLine(line, createId(), this.tasks.length);
       if (!parsed) continue;
-      const task = { ...parsed.task, created: parsed.task.created || todayIso(), sourcePath: this.filePath };
+      // Pasted with the 🆔 of a task that's still here: this one is a new task.
+      const id = this.tasks.some((t) => t.id === parsed.task.id) ? createId() : parsed.task.id;
+      const task = { ...parsed.task, id, created: parsed.task.created || todayIso(), sourcePath: this.filePath };
       this.tasks.push(task);
       this.insertTaskBlock(task);
       created.push(task);
     }
-    if (!created.length) return 0;
-    await this.save();
+    if (!created.length || !(await this.save())) return 0;
     return created.filter((task) => this.tasks.some((t) => t.id === task.id)).length;
   }
   /** Opens the editor for a task or planning entry and saves what it returns. */
@@ -315,32 +332,38 @@ export class TaskStore {
       new Notice("This entry changed in the file in the meantime. Open it again to edit it.");
       return;
     }
-    const edit = await openTaskEditor(this.app, {
-      task: cloneTask(current),
-      planning: current.planning === true,
-      sectors: this.settings.sectors,
-      knownLabels: this.knownLabels()
-    });
-    if (!edit) return;
-    if (current.planning) {
-      await this.updateTask(id, { title: edit.title, due: edit.due, start: edit.start, milestone: edit.milestone === true, precision: edit.precision || void 0 });
-    } else {
-      await this.updateTask(id, { title: edit.title, project: edit.project, due: edit.due, priority: edit.priority, labels: edit.labels, repeat: edit.repeat });
+    let draft = cloneTask(current);
+    for (;;) {
+      const edit = await openTaskEditor(this.app, {
+        task: draft,
+        planning: current.planning === true,
+        sectors: this.settings.sectors,
+        knownLabels: this.knownLabels()
+      });
+      if (!edit) return;
+      const patch: Partial<Task> = current.planning
+        ? { title: edit.title, due: edit.due, start: edit.start, milestone: edit.milestone === true, precision: edit.precision || void 0 }
+        : { title: edit.title, project: edit.project, due: edit.due, priority: edit.priority, labels: edit.labels, repeat: edit.repeat, repeatRaw: edit.repeatRaw };
+      // The file may have been read again while the editor was open.
+      const target = this.findCurrent(current);
+      if (target && await this.updateTask(target.id, patch)) return;
+      if (!target) new Notice("This task is no longer in the tasks file, so your changes couldn't be saved.");
+      draft = { ...draft, ...patch };
     }
   }
   /** Labels to suggest in the editor: the saved registry plus every label in use. */
   knownLabels(): string[] {
     return dedupeLabels([...(this.settings.labelRegistry || []), ...this.tasks.flatMap((t) => t.labels)]).sort();
   }
-  async updateTask(id: string, patch: Partial<Task>, options?: { notPostponing?: boolean }) {
-    await this.updateEachTask(new Map([[id, patch]]), options);
+  async updateTask(id: string, patch: Partial<Task>, options?: { notPostponing?: boolean }): Promise<boolean> {
+    return this.updateEachTask(new Map([[id, patch]]), options);
   }
   async updateManyTasks(ids: string[], patch: Partial<Task>) {
     await this.updateEachTask(new Map(ids.map((id) => [id, patch])));
   }
   /** Applies a separate patch per task (e.g. snoozing each from its own date) in one save. */
-  async updateEachTask(patches: Map<string, Partial<Task>>, options?: { notPostponing?: boolean }) {
-    if (patches.size === 0) return;
+  async updateEachTask(patches: Map<string, Partial<Task>>, options?: { notPostponing?: boolean }): Promise<boolean> {
+    if (patches.size === 0) return false;
     const postponed = options?.notPostponing ? [] : this.tasks.filter((t) => patches.has(t.id) && isPostponement(t, patches.get(t.id) || {})).map((t) => ({ id: t.id, due: patches.get(t.id)?.due }));
     let changed = false;
     this.tasks = this.tasks.map((candidate) => {
@@ -360,11 +383,12 @@ export class TaskStore {
         sourcePath: this.filePath
       };
     });
-    if (!changed) return;
-    await this.save();
-    // Only count moves that were actually saved (a conflicting save drops them).
+    if (!changed) return false;
+    // A dropped save changed nothing, so there is nothing to count either.
+    if (!(await this.save())) return false;
     const applied = postponed.map((p) => this.tasks.find((t) => t.id === p.id && t.due === p.due)).filter((t): t is Task => Boolean(t));
     if (applied.length && this.onPostpone) this.onPostpone(applied);
+    return true;
   }
   async toggleComplete(id: string) {
     const task = this.tasks.find((t) => t.id === id);
@@ -381,28 +405,32 @@ export class TaskStore {
       const nextDue = nextOccurrence(task.repeat, fromDate);
       const occurrences = [...task.completedOccurrences || [], today];
       if (isRepeatEnded(task.repeat, occurrences.length, nextDue)) {
-        await this.updateTask(id, {
+        const saved = await this.updateTask(id, {
           completedOccurrences: occurrences,
           repeat: void 0,
           completed: true,
           completedDate: today
         });
-        this.showUndoNotice("Task completed.", () => this.undoLastCompletion());
+        if (saved) this.showUndoNotice("Task completed.", () => this.undoLastCompletion());
       } else {
         // Move ⏳/🛫 along with the due date so they don't go stale (as the Tasks plugin does).
         const shift = task.due ? daysBetweenIso(task.due, nextDue) : 0;
-        await this.updateTask(id, {
+        const saved = await this.updateTask(id, {
           completedOccurrences: occurrences,
           due: nextDue,
           scheduled: task.scheduled && shift ? shiftIsoDate(task.scheduled, shift) : task.scheduled,
           start: task.start && shift ? shiftIsoDate(task.start, shift) : task.start
         });
+        if (!saved) return;
+        // The line only moves on, so the completion is recorded in the plugin's data.
+        this.lastCompletion.repeatDay = today;
+        this.onRepeatDone?.(today, 1);
         this.showUndoNotice(`Recurring task rescheduled to ${formatDueDateChip(nextDue)}.`, () => this.undoLastCompletion());
       }
       return;
     }
-    await this.updateTask(id, { completed: true, completedDate: todayIso() });
-    this.showUndoNotice("Task completed.", () => this.undoLastCompletion());
+    if (!(await this.updateTask(id, { completed: true, completedDate: todayIso() }))) return;
+    this.showUndoNotice(task.repeatRaw ? `Task completed. Its repeat rule "${task.repeatRaw}" isn't supported, so there is no next date.` : "Task completed.", () => this.undoLastCompletion());
   }
   /**
    * "Skip this time" for a recurring task: moves it to its next occurrence
@@ -427,12 +455,12 @@ export class TaskStore {
     }
     const shift = task.due ? daysBetweenIso(task.due, nextDue) : 0;
     const previous = { due: task.due, scheduled: task.scheduled, start: task.start };
-    await this.updateTask(id, {
+    const saved = await this.updateTask(id, {
       due: nextDue,
       scheduled: task.scheduled && shift ? shiftIsoDate(task.scheduled, shift) : task.scheduled,
       start: task.start && shift ? shiftIsoDate(task.start, shift) : task.start
     }, { notPostponing: true });
-    this.showUndoNotice(`Skipped. Next time: ${formatDueDateChip(nextDue)}.`, () => this.updateTask(id, previous, { notPostponing: true }));
+    if (saved) this.showUndoNotice(`Skipped. Next time: ${formatDueDateChip(nextDue)}.`, () => this.updateTask(id, previous, { notPostponing: true }));
   }
   /** Toast after a completion or deletion, with an inline action to take it back. */
   showUndoNotice(message: string, undo: () => Promise<unknown>) {
@@ -460,7 +488,11 @@ export class TaskStore {
       new Notice("The completed task is no longer in the tasks file.");
       return false;
     }
-    await this.updateTask(last.id, last.patch);
+    if (!(await this.updateTask(last.id, last.patch))) {
+      this.lastCompletion = last;
+      return false;
+    }
+    if (last.repeatDay) this.onRepeatDone?.(last.repeatDay, -1);
     new Notice(`Restored "${last.title}".`);
     return true;
   }
@@ -473,8 +505,7 @@ export class TaskStore {
     const snapshots = ids
       .map((id) => snapshotDeletion(this.fileModel.blocks, this.tasks, id))
       .filter((s): s is DeletedTaskSnapshot => s !== null);
-    await this.deleteManyTasks(ids);
-    if (!snapshots.length) return;
+    if (!(await this.deleteManyTasks(ids)) || !snapshots.length) return;
     this.lastDeletion = snapshots;
     const message = snapshots.length === 1 ? `Deleted "${snapshots[0].task.title}".` : `Deleted ${snapshots.length} tasks.`;
     this.showUndoNotice(message, () => this.undoLastDeletion());
@@ -491,7 +522,12 @@ export class TaskStore {
     const restored = restoreDeletedTasks(this.fileModel.blocks, this.tasks, snapshots);
     this.fileModel.blocks = restored.blocks;
     this.tasks = restored.tasks;
-    await this.save();
+    if (!(await this.save())) {
+      // Keep them, so Undo can be tried again on the reloaded file.
+      this.lastDeletion = snapshots;
+      this.showUndoNotice("Not restored yet.", () => this.undoLastDeletion());
+      return false;
+    }
     new Notice(snapshots.length === 1 ? `Restored "${snapshots[0].task.title}".` : `Restored ${snapshots.length} tasks.`);
     return true;
   }
@@ -503,7 +539,11 @@ export class TaskStore {
     if (!tasks.length) return false;
     const file = await this.ensureFile(this.archiveFilePath);
     if (!file) return false;
-    const lines = tasks.map((t) => serializeTaskLine(t));
+    // Lines from an earlier try, whose removal from the tasks file didn't go
+    // through, are already there.
+    const archived = new Set((await this.app.vault.read(file)).split(/\r?\n/));
+    const lines = tasks.map((t) => serializeTaskLine({ ...t, indent: void 0 })).filter((line) => !archived.has(line));
+    if (!lines.length) return true;
     const block = `
 
 ## ${heading}
@@ -517,14 +557,15 @@ ${lines.join("\n")}
       return false;
     }
   }
-  async deleteManyTasks(ids: string[]) {
+  /** Returns false when the tasks are still in the file. */
+  async deleteManyTasks(ids: string[]): Promise<boolean> {
     const idSet = new Set(ids);
-    if (!this.tasks.some((t) => idSet.has(t.id))) return;
+    if (!this.tasks.some((t) => idSet.has(t.id))) return false;
     this.tasks = this.tasks.filter((t) => !idSet.has(t.id)).map((t, index) => ({ ...t, order: index }));
     this.fileModel.blocks = this.fileModel.blocks.filter(
       (b) => b.type !== "task" || !idSet.has(b.taskId)
     );
-    await this.save();
+    return this.save();
   }
   /** Move all tasks of one sector to another (UI "rename project"). */
   /** How many tasks (open and completed) carry this sector tag — the ones a rename rewrites. */
@@ -535,14 +576,15 @@ ${lines.join("\n")}
       return Boolean(current) && current.toLowerCase() === lower;
     }).length;
   }
-  async renameProject(oldName: string, newName: string) {
+  /** Returns false when the file wasn't changed. */
+  async renameProject(oldName: string, newName: string): Promise<boolean> {
     const oldLower = (oldName || "").trim().toLowerCase();
     const newTag = (newName || "").trim();
     this.tasks = this.tasks.map((task) => {
       const current = normalizeTaskProject(task.project);
       return current && current.toLowerCase() === oldLower ? { ...task, project: newTag } : task;
     });
-    await this.save();
+    return this.save();
   }
   async rescheduleOverdueToToday() {
     const today = todayIso();
@@ -568,18 +610,19 @@ ${lines.join("\n")}
     return 0;
   }
   // --- Persistence ---------------------------------------------------------
-  async save() {
+  /** Writes the file. False when nothing was written (the notice says why). */
+  async save(): Promise<boolean> {
     if (!this.loaded) {
       // Still starting up: the list in memory isn't the file yet. Read the file
       // and drop this change rather than overwrite every task with it.
       new Notice("The tasks file is still loading. Please try again in a moment.");
       await this.load();
-      return;
+      return false;
     }
     const file = await this.ensureFile(this.filePath);
     if (!file) {
       new Notice("Could not write the tasks file. Check its path in the settings.");
-      return;
+      return false;
     }
     const tasksById = new Map(this.tasks.map((t) => [t.id, t]));
     const out = [];
@@ -596,7 +639,8 @@ ${lines.join("\n")}
     let conflict = false;
     try {
       await this.app.vault.process(file, (diskContent) => {
-        if (this.lastKnownDiskContent !== null && diskContent !== this.lastKnownDiskContent) {
+        // Not read before (it was missing): anything in it now came from elsewhere.
+        if (diskContent !== (this.lastKnownDiskContent ?? "")) {
           conflict = true;
           return diskContent;
         }
@@ -608,22 +652,25 @@ ${lines.join("\n")}
     if (conflict) {
       new Notice("Tasks file changed on disk (sync or external edit). Reloaded the latest version \u2014 your last action was not applied, please retry.");
       await this.load();
-      return;
+      return false;
     }
     this.lastKnownDiskContent = content;
     const reparsed = this.parseContent(content);
     this.fileModel = { blocks: reparsed.blocks };
     this.tasks = reparsed.tasks;
     this.notify();
+    return true;
   }
   notify() {
     for (const listener of this.listeners) listener();
   }
-  /** The note a task's title links to, if it exists. */
+  /** The first note a task's title links to that exists. */
   linkedNote(task: Task): TFile | null {
-    const name = linkedNoteName(task.title);
-    if (!name) return null;
-    return this.app.metadataCache.getFirstLinkpathDest(name, this.filePath);
+    for (const name of linkedNoteNames(task.title)) {
+      const file = this.app.metadataCache.getFirstLinkpathDest(name, this.filePath);
+      if (file) return file;
+    }
+    return null;
   }
   /** Open tasks whose title links to the note at `path` (for "Linked to this note"). */
   tasksLinkingTo(path: string): Task[] {

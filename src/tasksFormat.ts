@@ -154,15 +154,26 @@ export function parseTasksRecurrence(raw: string): RepeatRule | undefined {
   }
   // "every monday" (no "week") is weekly on that day, as in the Tasks plugin.
   const weekdayOnly = Object.keys(WEEKDAY_INDEX).find((d) => new RegExp(`^((\\d+|other)\\s+)?${d}s?\\b`).test(body));
+  const named = Object.keys(WEEKDAY_INDEX).filter((d) => body.includes(d)).map((d) => WEEKDAY_INDEX[d]);
   if (/\bweek(s)?\b/.test(body) || weekdayOnly) {
-    const wd = Object.keys(WEEKDAY_INDEX).find((d) => body.includes(d));
-    return { frequency: "weekly", interval, mode, ends, weekday: wd ? WEEKDAY_INDEX[wd] : void 0, raw: rawTrimmed };
+    const rule: RepeatRule = { frequency: "weekly", interval, mode, ends, weekday: named[0], raw: rawTrimmed };
+    if (named.length > 1) rule.weekdays = named;
+    return rule;
   }
   if (/\bmonth(s)?\b/.test(body)) {
-    const domMatch = body.match(/on the (\d+)/);
+    // "on the 2nd Tuesday", "on the last Friday": a weekday, not a day number.
+    if (named.length) {
+      const ordinalMatch = body.match(/(\d+)(?:st|nd|rd|th)\s+(?:last\s+)?[a-z]+day/);
+      const n = ordinalMatch ? parseInt(ordinalMatch[1], 10) : 1;
+      return { frequency: "monthly", interval, mode, ends, weekday: named[0], nth: /\blast\b/.test(body) ? -n : n, raw: rawTrimmed };
+    }
+    const afterOn = body.split(/\bon\b/)[1] || "";
+    const days = [...afterOn.matchAll(/\b(\d{1,2})(?:st|nd|rd|th)?\b/g)].map((m) => parseInt(m[1], 10)).filter((d) => d >= 1 && d <= 31);
     // "on the last day": 31, which every month clamps to its own last day.
-    const dayOfMonth = domMatch ? parseInt(domMatch[1], 10) : /\blast day\b/.test(body) ? 31 : void 0;
-    return { frequency: "monthly", interval, mode, ends, dayOfMonth, raw: rawTrimmed };
+    if (/\blast day\b/.test(body)) days.push(31);
+    const rule: RepeatRule = { frequency: "monthly", interval, mode, ends, dayOfMonth: days[0], raw: rawTrimmed };
+    if (days.length > 1) rule.daysOfMonth = days;
+    return rule;
   }
   const yearMonth = Object.keys(MONTH_INDEX).find((m) => body.includes(m));
   if (/\byear(s)?\b/.test(body) || yearMonth) {
@@ -239,6 +250,9 @@ export function parseTaskLine(line: string, id: string, order: number): { task: 
   const statusChar = m[2].toLowerCase();
   const completed = statusChar === "x";
   let body = m[3];
+  // A block id only works at the very end of a line; keep it out of the title.
+  const blockMatch = body.match(/\s\^([A-Za-z0-9-]+)\s*$/);
+  if (blockMatch) body = body.slice(0, blockMatch.index);
   const due = dateAfter(E_DUE, body);
   const completedDate = dateAfter(E_DONE, body);
   const created = dateAfter(E_CREATED, body);
@@ -251,6 +265,7 @@ export function parseTaskLine(line: string, id: string, order: number): { task: 
   let repeat: RepeatRule | undefined;
   const recurMatch = body.match(new RegExp(`${E_RECUR}\\s*([^#\u{1F4C5}\u2705\u2795\u{1F194}\u23F3\u{1F6EB}\u274C\u{1F53A}\u23EB\u{1F53C}\u{1F53D}\u23EC]+)`, "u"));
   if (recurMatch) repeat = parseTasksRecurrence(recurMatch[1]);
+  const repeatRaw = recurMatch && !repeat ? recurMatch[1].trim() : "";
   let priority = "none";
   for (const [emoji, p] of PRIORITY_EMOJI_TO_BELKI) {
     if (body.includes(emoji)) {
@@ -273,7 +288,8 @@ export function parseTaskLine(line: string, id: string, order: number): { task: 
   const precision = planningTag ? planningTagPrecision(planningTag) : "";
   // #milestone only means something on a planning entry; elsewhere it stays a label.
   const milestone = planning && tags.some((t) => t.toLowerCase() === MILESTONE_TAG);
-  const sectorTag = planning ? void 0 : tags.find((t) => SECTOR_SET.has(t.toLowerCase()));
+  // Spelled as configured, so "#Waiting" lands in the "waiting" sector everywhere.
+  const sectorTag = planning ? void 0 : SECTOR_TAGS.find((s) => s.toLowerCase() === tags.find((t) => SECTOR_SET.has(t.toLowerCase()))?.toLowerCase());
   const labelTags = tags.filter((t) => {
     const lower = t.toLowerCase();
     if (lower === TASK_MARKER_TAG || planningTagPrecision(t) !== null || (milestone && lower === MILESTONE_TAG)) return false;
@@ -305,6 +321,9 @@ export function parseTaskLine(line: string, id: string, order: number): { task: 
     extraProperties: [],
     order
   };
+  if (m[1]) task.indent = m[1];
+  if (blockMatch) task.blockId = blockMatch[1];
+  if (repeatRaw) task.repeatRaw = repeatRaw;
   if (planning) task.planning = true;
   if (planning && precision) {
     task.precision = precision;
@@ -316,7 +335,7 @@ export function parseTaskLine(line: string, id: string, order: number): { task: 
   return { task, indent };
 }
 export function serializeTaskLine(task: Task, indent = 0): string {
-  const pad = " ".repeat(indent);
+  const pad = indent ? " ".repeat(indent) : task.indent || "";
   const box = task.completed ? "[x]" : task.status === "/" || task.status === "-" ? `[${task.status}]` : "[ ]";
   const parts = [task.title.trim()];
   parts.push(`#${TASK_MARKER_TAG}`);
@@ -332,6 +351,7 @@ export function serializeTaskLine(task: Task, indent = 0): string {
   const pe = BELKI_TO_PRIORITY_EMOJI[task.priority];
   if (pe) parts.push(pe);
   if (task.repeat) parts.push(`${E_RECUR} ${serializeTasksRecurrence(task.repeat)}`);
+  else if (task.repeatRaw) parts.push(`${E_RECUR} ${task.repeatRaw}`);
   if (task.created) parts.push(`${E_CREATED} ${task.created}`);
   if (task.start) parts.push(`${E_START} ${task.start}`);
   if (task.scheduled) parts.push(`${E_SCHEDULED} ${task.scheduled}`);
@@ -339,6 +359,7 @@ export function serializeTaskLine(task: Task, indent = 0): string {
   if (task.cancelledDate) parts.push(`${E_CANCELLED} ${task.cancelledDate}`);
   if (task.completed && task.completedDate) parts.push(`${E_DONE} ${task.completedDate}`);
   parts.push(`${E_ID} ${task.id}`);
+  if (task.blockId) parts.push(`^${task.blockId}`);
   return `${pad}- ${box} ${parts.join(" ")}`;
 }
 export function ensureSectorInLine(line: string, sector?: string): string {

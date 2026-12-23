@@ -20,7 +20,7 @@ import { PlanningEntryModal, YearPlanState, renderPlanningStrip, renderYearPlan 
 import type { CalendarService } from "../calendarService";
 import type { CalEvent } from "../calendar";
 import { eventsOnDay, formatMinutes } from "../calendar";
-import { EventModal, calendarItems, taskDueForEvent, planningItems, renderAgenda, renderBlockChip, renderTimeline } from "./dayPlan";
+import { EventModal, calendarItems, taskDueForEvent, planningItems, renderAgenda, placeNowLine, renderBlockChip, renderTimeline } from "./dayPlan";
 import type { AgendaItem, TimelineHost } from "./dayPlan";
 import { editWeeklyIntention, renderIntentionBanner } from "./NudgeModals";
 import { snapshotForReview, writeReviewSummaryNote } from "../reviewSummary";
@@ -59,6 +59,8 @@ export function renderLinkedText(text: string, el: HTMLElement, app?: App) {
     } else if (match[5]) {
       const a = el.createEl("a", { text: match[6], href: match[7], cls: "external-link" });
       a.setAttribute("rel", "noopener noreferrer");
+      // The row's own click would open the editor as well.
+      a.addEventListener("click", (e) => e.stopPropagation());
       last = match.index + match[5].length;
     } else {
       const full = match[0];
@@ -67,6 +69,8 @@ export function renderLinkedText(text: string, el: HTMLElement, app?: App) {
       const href = url.startsWith("www.") ? `https://${url}` : url;
       const a = el.createEl("a", { text: url, href, cls: "external-link" });
       a.setAttribute("rel", "noopener noreferrer");
+      // The row's own click would open the editor as well.
+      a.addEventListener("click", (e) => e.stopPropagation());
       if (trailing) el.appendText(trailing);
       last = match.index + full.length;
     }
@@ -156,7 +160,7 @@ export class TaskBoardView extends ItemView {
     this.composerCleanup = null;
     this.renderScheduled = false;
     this.handleRootKeyDown = (event) => {
-      if (this.reviewOpen && event.key !== "Escape") {
+      if (this.reviewOpen && event.key !== "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey) {
         const target = event.target;
         const isFormField = target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
         if (!isFormField) {
@@ -868,6 +872,7 @@ export class TaskBoardView extends ItemView {
         if (date >= sinceIso) count++;
       }
     }
+    for (const [day, done] of Object.entries(this.settings.repeatDone)) if (day >= sinceIso) count += done;
     return count;
   }
   renderCompletedStats(parent: HTMLElement, tasks: Task[]) {
@@ -1948,6 +1953,11 @@ export class TaskBoardView extends ItemView {
     this.settings.timeBlocks = { date: todayIso(), blocks };
     void this.saveSettings();
     this.render();
+  }
+  /** Moves the timeline's "now" line without redrawing the board. */
+  updateNowLine() {
+    const line = this.containerEl.querySelector<HTMLElement>(".belki-timeline-now");
+    if (line) placeNowLine(line, this.settings.dayStartHour, this.settings.dayEndHour, nowMinutes());
   }
   timelineHost(): TimelineHost {
     const tasks = new Map(this.store.getTasks().map((t) => [t.id, t]));

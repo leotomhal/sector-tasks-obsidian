@@ -50,6 +50,12 @@ export function dateForWords(words: string, today: string, short: boolean): stri
   if (w === "nächste woche" || w === "naechste woche" || w === "next week") return addDays(today, ((1 - dow + 7) % 7) || 7);
   const weekday = WEEKDAYS_FULL[w] ?? (short ? WEEKDAYS_SHORT[w] : void 0);
   if (weekday !== void 0) return addDays(today, ((weekday - dow + 7) % 7) || 7);
+  // "Freitag morgen" is Friday morning, not tomorrow.
+  const morning = /^(\S+) morgen$/.exec(w);
+  if (morning && !NOT_AT_END.has(morning[1])) {
+    const day = WEEKDAYS_FULL[morning[1]] ?? (short ? WEEKDAYS_SHORT[morning[1]] : void 0);
+    if (day !== void 0) return addDays(today, ((day - dow + 7) % 7) || 7);
+  }
   const inDays = /^in (\d{1,3}) (tag|tagen|tage|day|days|woche|wochen|week|weeks)$/.exec(w);
   if (inDays) return addDays(today, Number(inDays[1]) * (/^(woche|wochen|week|weeks)$/.test(inDays[2]) ? 7 : 1));
   // Day and month need the closing dot ("15.12."), so "Version 1.2" stays text.
