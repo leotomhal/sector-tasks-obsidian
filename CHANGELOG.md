@@ -3,6 +3,17 @@
 All notable changes to Sector Tasks are documented here. Versions follow the
 `manifest.json` version; dates are release dates.
 
+## 1.9.2
+
+### Obsidian 1.16 on phones
+- **Opening Sector Tasks again.** Obsidian 1.16 replaced the phone's ribbon menu with its own bottom bar, which doesn't show plugin buttons by itself. Add **Sector Tasks: Open** in Obsidian under Settings → Interface → Navigation, or choose it as the *Pull-down command*. All commands now have an icon for the bar.
+- The board, search and reviews start below Obsidian's new top bar instead of underneath it.
+
+### Fixed
+- The ribbon button is called **Open Sector Tasks** again. Renaming it in 1.8.0 could make Obsidian forget it as the phone's quick access item, or that you had hidden it. If you chose it again since then, please do so once more.
+- A long review scrolls on small screens instead of cutting off its buttons.
+- In the Editorial style on phones, checkboxes no longer stick to the edge of their card.
+
 ## 1.9.1
 
 ### Fixed: your tasks file

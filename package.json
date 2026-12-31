@@ -1,6 +1,6 @@
 {
   "name": "sector-tasks-obsidian",
-  "version": "1.9.1",
+  "version": "1.9.2",
   "description": "Task board over a single Tasks-plugin-format Markdown file, grouped by configurable sector tags.",
   "private": true,
   "scripts": {
@@ -13,8 +13,8 @@
     "@types/node": "^22.10.0",
     "esbuild": "^0.28.1",
     "eslint": "^9.39.5",
-    "eslint-plugin-obsidianmd": "^0.4.2",
-    "obsidian": "^1.14.4",
+    "eslint-plugin-obsidianmd": "^0.6.0",
+    "obsidian": "^1.16.0",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.65.0"
   },

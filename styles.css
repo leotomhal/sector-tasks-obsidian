@@ -19,7 +19,9 @@
   --belki-font-task-title: var(--belki-font-ui);
   --belki-font-task-description: var(--belki-font-ui);
   --belki-font-label: var(--belki-font-ui);
-  --belki-mobile-safe-top: max(24px, env(safe-area-inset-top, 0px));
+  --belki-mobile-safe-top: max(24px, var(--safe-area-inset-top, env(safe-area-inset-top, 0px)));
+  /* Space above the board and its overlays on a phone */
+  --belki-mobile-top: calc(10px + var(--belki-mobile-safe-top) + 3vh);
   color: var(--belki-text);
   font-family: var(--belki-font-ui);
   height: 100%;
@@ -575,8 +577,12 @@
   border: 1px solid var(--belki-border);
   border-radius: 10px;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.10);
+  left: -9999px;
   opacity: 0.96;
   padding: 10px 12px;
+  position: absolute;
+  top: -9999px;
+  width: var(--belki-drag-width, auto);
   pointer-events: none;
 }
 
@@ -971,6 +977,7 @@ button.belki-add-inline {
   color: var(--belki-muted);
   font-size: 11px;
   font-weight: 600;
+  margin-left: auto;
   padding: 2px 6px;
   text-transform: uppercase;
 }
@@ -1355,7 +1362,7 @@ button.belki-search-result.is-completed .belki-search-description {
     display: block;
     min-width: 0;
     overflow: visible;
-    padding: calc(10px + var(--belki-mobile-safe-top) + 3vh) 14px 10px;
+    padding: var(--belki-mobile-top) 14px 10px;
   }
 
   .belki-mobile-header {
@@ -1552,11 +1559,12 @@ button.belki-search-result.is-completed .belki-search-description {
   }
 
   .belki-search-backdrop {
-    padding-top: 8vh;
+    padding-bottom: calc(72px + var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px)));
+    padding-top: var(--belki-mobile-top);
   }
 
   .belki-search-modal {
-    max-height: min(620px, 82vh);
+    max-height: 100%;
     width: calc(100vw - 24px);
   }
 
@@ -1625,7 +1633,7 @@ button.belki-search-result.is-completed .belki-search-description {
   border-right: 0;
   display: block;
   overflow: visible;
-  padding: calc(10px + var(--belki-mobile-safe-top) + 3vh) 14px 10px;
+  padding: var(--belki-mobile-top) 14px 10px;
 }
 
 :where(.is-mobile, .mod-mobile) .belki-root .belki-mobile-header {
@@ -1738,6 +1746,8 @@ button.belki-search-result.is-completed .belki-search-description {
 /* ── Review mode ───────────────────────────────────────────────── */
 
 .belki-review-modal {
+  /* A long review (calendar, capacity) scrolls instead of cutting off its buttons */
+  overflow-y: auto;
   padding: 20px 22px 18px;
 }
 
@@ -4098,4 +4108,18 @@ input.belki-sector-limit {
 .belki-absence-preview ul {
   margin: 4px 0 0;
   padding-left: 18px;
+}
+
+/* Obsidian 1.16+ on phones draws its own bar over the top of the view: start below it */
+body.has-native-chrome .belki-root {
+  --belki-mobile-top: calc(var(--belki-mobile-safe-top) + var(--view-header-height, 44px) + 8px);
+}
+
+/* Cards on a phone: keep the checkbox off the card's edge */
+@media (max-width: 700px) {
+  .belki-root.is-style-editorial .belki-section .belki-task-row,
+  .belki-root.is-style-editorial .belki-section .belki-empty-small {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
 }

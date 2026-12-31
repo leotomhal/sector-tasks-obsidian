@@ -59,12 +59,15 @@ export default class BelkiPlugin extends Plugin {
       VIEW_TYPE_BELKI_TODAY,
       (leaf) => new TodaySidebarView(leaf, this.store, this.settings, this.calendar, () => this.saveSettings())
     );
-    this.addRibbonIcon("check-circle-2", "Open task board", () => {
+    // Obsidian remembers ribbon items by this title (hidden ones, and the phone's
+    // quick access item), so it must not change.
+    this.addRibbonIcon("check-circle-2", `Open ${this.manifest.name}`, () => {
       void this.activateView();
     });
     this.addCommand({
       id: "show-release-notes",
       name: "Show release notes",
+      icon: "scroll-text",
       callback: () => {
         this.openReleaseNotes();
       }
@@ -100,6 +103,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "refresh-calendars",
       name: "Refresh calendars",
+      icon: "refresh-cw",
       checkCallback: (checking) => {
         if (!this.settings.calendarsEnabled) return false;
         if (!checking) void this.calendar.refresh();
@@ -109,6 +113,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "open",
       name: "Open",
+      icon: "check-circle-2",
       callback: () => {
         void this.activateView();
       }
@@ -116,6 +121,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "normalize-labels",
       name: "Normalize labels",
+      icon: "tags",
       callback: async () => {
         await this.store.normalizeLabels();
         this.settings.labelColors = normalizeLabelColorMap(this.settings.labelColors);
@@ -130,6 +136,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "quick-add-task",
       name: "Quick add task to inbox",
+      icon: "plus-circle",
       callback: () => {
         void this.store.createTaskInEditor(void 0).then(() => this.refreshBelkiViews());
       }
@@ -140,6 +147,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "brain-dump",
       name: "Brain dump to inbox",
+      icon: "brain",
       callback: () => {
         this.openBrainDump();
       }
@@ -147,6 +155,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "selection-to-inbox",
       name: "Add selected lines to inbox",
+      icon: "inbox",
       editorCheckCallback: (checking, editor, ctx) => {
         const lines = brainDumpLines(editor.getSelection());
         const inTasksFile = ctx.file ? this.store.isTaskStorageFile(ctx.file.path) : false;
@@ -163,6 +172,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "plan-absence",
       name: "Plan an absence (holiday mode)",
+      icon: "palmtree",
       callback: () => {
         new AbsenceModal(this.app, this.store.getTasks(), async (patches, previous) => {
           await this.store.updateEachTask(patches, { notPostponing: true });
@@ -175,6 +185,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "weekly-intention",
       name: "Set intention for the week",
+      icon: "target",
       callback: () => {
         this.askWeeklyIntention();
       }
@@ -182,6 +193,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "open-today-sidebar",
       name: "Open today sidebar",
+      icon: "calendar-check",
       callback: () => {
         void this.activateTodaySidebar();
       }
@@ -189,6 +201,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "open-search",
       name: "Open search",
+      icon: "search",
       callback: () => {
         void this.activateView("search");
       }
@@ -196,6 +209,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "undo-last-completion",
       name: "Undo last completed task",
+      icon: "undo-2",
       callback: () => {
         void this.store.undoLastCompletion();
       }
@@ -203,6 +217,7 @@ export default class BelkiPlugin extends Plugin {
     this.addCommand({
       id: "cleanup-completed-tasks",
       name: "Clean up completed tasks now",
+      icon: "archive",
       callback: () => {
         void this.pruneCompletedTasks(true);
       }
