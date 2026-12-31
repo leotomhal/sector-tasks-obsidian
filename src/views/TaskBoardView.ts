@@ -1253,8 +1253,7 @@ export class TaskBoardView extends ItemView {
         (task) => normalizeTaskProject(task.project) === project
       );
       const section = this.createSection(parent, projectDisplayName(project), projectTasks.length, (header) => {
-        const badge = header.createSpan({ cls: "belki-archived-badge", text: "Archived" });
-        badge.setCssStyles({ marginLeft: "auto" });
+        header.createSpan({ cls: "belki-archived-badge", text: "Archived" });
         const restoreBtn = header.createEl("button", {
           cls: "belki-button belki-restore-button",
           text: "Restore",
@@ -1308,7 +1307,7 @@ export class TaskBoardView extends ItemView {
       }
     });
     section.addEventListener("dragleave", (event) => {
-      if (event.relatedTarget instanceof Node && section.contains(event.relatedTarget)) {
+      if (section.contains(event.relatedTarget as Node | null)) {
         return;
       }
       section.removeClass("is-drop-target");
@@ -1345,7 +1344,7 @@ export class TaskBoardView extends ItemView {
       }
     });
     button.addEventListener("dragleave", (event) => {
-      if (event.relatedTarget instanceof Node && button.contains(event.relatedTarget)) {
+      if (button.contains(event.relatedTarget as Node | null)) {
         return;
       }
       button.removeClass("is-drop-target");
@@ -1381,7 +1380,7 @@ export class TaskBoardView extends ItemView {
       }
     });
     button.addEventListener("dragleave", (event) => {
-      if (event.relatedTarget instanceof Node && button.contains(event.relatedTarget)) {
+      if (button.contains(event.relatedTarget as Node | null)) {
         return;
       }
       button.removeClass("is-drop-target");
@@ -1416,7 +1415,7 @@ export class TaskBoardView extends ItemView {
       }
     });
     section.addEventListener("dragleave", (event) => {
-      if (event.relatedTarget instanceof Node && section.contains(event.relatedTarget)) {
+      if (section.contains(event.relatedTarget as Node | null)) {
         return;
       }
       section.removeClass("is-drop-target");
@@ -1469,21 +1468,11 @@ export class TaskBoardView extends ItemView {
     if (count && count > 1) {
       const badge = activeDocument.body.createDiv({ cls: ["belki-drag-preview", "belki-drag-preview-multi"] });
       badge.setText(`${count} tasks`);
-      badge.setCssStyles({
-        position: "absolute",
-        top: "-9999px",
-        left: "-9999px"
-      });
       return badge;
     }
     const dragImage = row.cloneNode(true) as HTMLElement;
     dragImage.addClass("belki-drag-preview");
-    dragImage.setCssStyles({
-      position: "absolute",
-      top: "-9999px",
-      left: "-9999px",
-      width: `${row.offsetWidth}px`
-    });
+    dragImage.setCssProps({ "--belki-drag-width": `${row.offsetWidth}px` });
     activeDocument.body.appendChild(dragImage);
     return dragImage;
   }
